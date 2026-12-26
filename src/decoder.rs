@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use turbojpeg::{Decompressor, ScalingFactor};
 
 /// 展開した画像の最大サイズ（バイト）。`image` クレートの既定の上限と同じ
-const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(crate) type Result<T> = std::result::Result<T, RSIDecodeResult>;
 
@@ -83,7 +83,7 @@ pub(crate) unsafe fn export(
     }
 }
 
-unsafe fn write_output(image: &RgbaImage, destination: Output, output: *mut RSIDecodedImage) -> Result<()> {
+pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output: *mut RSIDecodedImage) -> Result<()> {
     let (width, height) = image.dimensions();
     let pixels = image.as_raw();
     let size = pixels.len();
