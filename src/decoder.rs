@@ -1,0 +1,271 @@
+//! 展開、縮小、出力の共通処理
+
+use crate::rsimage_common::*;
+use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use std::ffi::c_void;
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use turbojpeg::{Decompressor, ScalingFactor};
+
+/// 展開した画像の最大サイズ（バイト）。`image` クレートの既定の上限と同じ
+const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+
+pub(crate) type Result<T> = std::result::Result<T, RSIDecodeResult>;
+
+/// 縮小の指定。縦横比を維持して `width` × `height` に収める
+#[derive(Clone, Copy)]
+pub(crate) struct Resize {
+    pub width: u32,
+    pub height: u32,
+    pub filter: FilterType,
+}
+
+impl Resize {
+    /// 縮小後のサイズを求める。範囲内に収まっている場合は元のサイズを返す
+    fn target_size(&self, width: u32, height: u32) -> (u32, u32) {
+        if width <= self.width && height <= self.height {
+            return (width, height);
+        }
+
+        let scale = (self.width as f32 / width as f32).min(self.height as f32 / height as f32);
+        let scaled = |x: u32| ((x as f32 * scale).round() as u32).max(1);
+        (scaled(width), scaled(height))
+    }
+
+    /// 向きを直すと縦横が入れ替わる場合に、直す前の画像に対する指定に変換する
+    fn before_orientation(self, orientation: Orientation) -> Self {
+        match orientation {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => Self { width: self.height, height: self.width, ..self },
+            _ => self,
+        }
+    }
+}
+
+/// 展開した画像の出力先
+pub(crate) enum Output {
+    /// 確保関数で確保したメモリ（None の場合は `rsimage_alloc`）
+    Memory(Option<RSIAllocateFn>),
+
+    /// コールバックで受け取る外部バッファ
+    Callback(Option<RSIAllocateExternalBufferFn>, *mut c_void),
+}
+
+/// 画像を展開して出力する。パニックが起きてもエラーとして返し、呼び出し元のプロセスを終了させない。
+///
+/// # Safety
+/// `data` は `size` バイト読み取り可能で、`output` は書き込み可能であること
+pub(crate) unsafe fn export(
+    data: *const u8,
+    size: u32,
+    destination: Output,
+    output: *mut RSIDecodedImage,
+    decode: impl FnOnce(&[u8]) -> Result<RgbaImage>,
+) -> RSIDecodeResult {
+    if data.is_null() || size == 0 || output.is_null() {
+        return RSIDecodeResult::InvalidInput;
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let data = unsafe { std::slice::from_raw_parts(data, size as usize) };
+        let image = decode(data)?;
+        unsafe { write_output(&image, destination, output) }
+    }));
+    match result {
+        Ok(Ok(())) => RSIDecodeResult::Ok,
+        Ok(Err(error)) => error,
+        Err(_) => RSIDecodeResult::InternalError,
+    }
+}
+
+unsafe fn write_output(image: &RgbaImage, destination: Output, output: *mut RSIDecodedImage) -> Result<()> {
+    let (width, height) = image.dimensions();
+    let pixels = image.as_raw();
+    let size = pixels.len();
+
+    unsafe {
+        match destination {
+            Output::Memory(allocator) => {
+                let buffer = match allocator {
+                    Some(allocate) => allocate(size),
+                    None => rsimage_alloc(size),
+                };
+                if buffer.is_null() {
+                    return Err(RSIDecodeResult::AllocationFailure);
+                }
+
+                // image_object_handle はコールバックを使う場合だけ設定する
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer, size);
+                (*output).image_data = buffer;
+            }
+            Output::Callback(callback, user_data) => {
+                let Some(allocate) = callback else {
+                    return Err(RSIDecodeResult::InvalidInput);
+                };
+                let mut buffer = RSIExternalBuffer {
+                    data: std::ptr::null_mut(),
+                    capacity: 0,
+                    image_object_handle: std::ptr::null_mut(),
+                };
+                let result = allocate(width, height, size, user_data, &mut buffer);
+                if result != RSIDecodeResult::Ok || buffer.data.is_null() || buffer.capacity < size {
+                    return Err(RSIDecodeResult::AllocationFailure);
+                }
+
+                // Rust が確保したメモリではないので、image_data は null にする
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer.data, size);
+                (*output).image_data = std::ptr::null_mut();
+                (*output).image_object_handle = buffer.image_object_handle;
+            }
+        }
+        (*output).width = width;
+        (*output).height = height;
+        (*output).size = size;
+    }
+    Ok(())
+}
+
+/// 形式を自動判別して展開する。戻り値の画素の並びは `format` で指定した順になる
+pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+    let image_format = image::guess_format(data).map_err(to_result)?;
+
+    // CMYK など turbojpeg で展開できない JPEG は、image クレートで展開する
+    if image_format == ImageFormat::Jpeg
+        && let Ok(image) = decode_jpeg(data, resize, format)
+    {
+        return Ok(image);
+    }
+
+    let mut decoder = ImageReader::with_format(Cursor::new(data), image_format)
+        .into_decoder()
+        .map_err(to_result)?;
+    if decoder.total_bytes() > MAX_IMAGE_BYTES {
+        return Err(RSIDecodeResult::AllocationFailure);
+    }
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder).map_err(to_result)?;
+
+    let size = (image.width(), image.height());
+    let mut image = transform(image, size, resize, orientation);
+    if format == RSIPixelFormat::BGRA {
+        for pixel in image.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(image)
+}
+
+/// JPEG を turbojpeg で展開する。縮小する場合は、必要な大きさまで縮小しながら展開する
+pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+    let mut decompressor = Decompressor::new().map_err(|_| RSIDecodeResult::InternalError)?;
+    let header = decompressor
+        .read_header(data)
+        .map_err(|_| RSIDecodeResult::HeaderParseFailure)?;
+    let size = (header.width as u32, header.height as u32);
+    let orientation = jpeg_orientation(data);
+
+    let mut factor = ScalingFactor::ONE;
+    if let Some(resize) = resize
+        && !header.is_lossless
+    {
+        let (width, height) = resize.before_orientation(orientation).target_size(size.0, size.1);
+        factor = scaling_factor(header.width, header.height, width as usize, height as usize);
+        decompressor
+            .set_scaling_factor(factor)
+            .map_err(|_| RSIDecodeResult::InternalError)?;
+    }
+
+    // 縮小の計算量を減らすため、縮小する場合はアルファなしで展開する。
+    // 以降の処理は色の順番に影響されないので、最初から出力する順番で展開しておく
+    let pixel_format = match (resize.is_some(), format) {
+        (true, RSIPixelFormat::RGBA) => turbojpeg::PixelFormat::RGB,
+        (true, RSIPixelFormat::BGRA) => turbojpeg::PixelFormat::BGR,
+        (false, RSIPixelFormat::RGBA) => turbojpeg::PixelFormat::RGBA,
+        (false, RSIPixelFormat::BGRA) => turbojpeg::PixelFormat::BGRA,
+    };
+    let (width, height) = (factor.scale(header.width), factor.scale(header.height));
+    let pitch = width * pixel_format.size();
+    let bytes = pitch as u64 * height as u64;
+    if bytes > MAX_IMAGE_BYTES {
+        return Err(RSIDecodeResult::AllocationFailure);
+    }
+
+    let mut pixels = vec![0u8; bytes as usize];
+    let output = turbojpeg::Image {
+        pixels: pixels.as_mut_slice(),
+        width,
+        pitch,
+        height,
+        format: pixel_format,
+    };
+    decompressor
+        .decompress(data, output)
+        .map_err(|_| RSIDecodeResult::FrameDecodeFailure)?;
+
+    let (width, height) = (width as u32, height as u32);
+    let image = if resize.is_some() {
+        RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
+    } else {
+        RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8)
+    }
+    .ok_or(RSIDecodeResult::InternalError)?;
+    Ok(transform(image, size, resize, orientation))
+}
+
+/// 縮小後のサイズを下回らない範囲で、最も小さく展開できる縮小率を選ぶ
+fn scaling_factor(width: usize, height: usize, target_width: usize, target_height: usize) -> ScalingFactor {
+    Decompressor::supported_scaling_factors()
+        .into_iter()
+        .filter(|x| {
+            let (w, h) = (x.scale(width), x.scale(height));
+            w <= width && h <= height && w >= target_width && h >= target_height
+        })
+        .min_by_key(|x| x.scale(width) * x.scale(height))
+        .unwrap_or(ScalingFactor::ONE)
+}
+
+/// Exif の向きを取得する。取得できない場合は、そのままの向きとする
+fn jpeg_orientation(data: &[u8]) -> Orientation {
+    image::codecs::jpeg::JpegDecoder::new(Cursor::new(data))
+        .and_then(|mut x| x.orientation())
+        .unwrap_or(Orientation::NoTransforms)
+}
+
+/// 画像を縮小し、向きを直す
+///
+/// `original_size` は元の画像のサイズ。`image` が縮小しながら展開した画像の場合も、元の縦横比から縮小後のサイズを求める
+fn transform(
+    mut image: DynamicImage,
+    original_size: (u32, u32),
+    resize: Option<Resize>,
+    orientation: Orientation,
+) -> RgbaImage {
+    // 回転する画素を減らすため、先に縮小する
+    if let Some(resize) = resize {
+        let (width, height) = resize
+            .before_orientation(orientation)
+            .target_size(original_size.0, original_size.1);
+        if (width, height) != (image.width(), image.height()) {
+            image = image.resize_exact(width, height, resize.filter);
+        }
+    }
+    image.apply_orientation(orientation);
+    image.into_rgba8()
+}
+
+fn to_result(error: ImageError) -> RSIDecodeResult {
+    match error {
+        ImageError::Unsupported(_) => RSIDecodeResult::UnsupportedFormat,
+        ImageError::Limits(_) => RSIDecodeResult::AllocationFailure,
+        ImageError::Decoding(_) | ImageError::IoError(_) => RSIDecodeResult::FrameDecodeFailure,
+        _ => RSIDecodeResult::InternalError,
+    }
+}
+
+#[cfg(test)]
+#[path = "decoder_tests.rs"]
+mod tests;

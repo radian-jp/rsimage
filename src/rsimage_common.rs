@@ -1,17 +1,21 @@
 use std::ffi::c_void;
 
 #[repr(i32)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RSIDecodeResult {
     Ok = 0,
     InvalidInput = -1,
     HeaderParseFailure = -2,
     FrameDecodeFailure = -3,
     AllocationFailure = -4,
+    /// 対応していない形式
+    UnsupportedFormat = -5,
+    /// デコーダー内部の想定外のエラー
+    InternalError = -6,
 }
 
 #[repr(i32)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RSIPixelFormat {
     RGBA = 0,
     BGRA = 1,
@@ -44,6 +48,9 @@ pub struct RSIExternalBuffer {
     pub image_object_handle: *mut c_void,
 }
 
+/// メモリの確保関数（失敗した場合は null を返す）
+pub type RSIAllocateFn = extern "system" fn(size: usize) -> *mut u8;
+
 /// 他言語から渡されるバッファ確保コールバック
 /// width, height, required_bytes: 必要なサイズ
 /// user_data: 他言語から渡される任意のデータ
@@ -68,18 +75,6 @@ pub enum RSIResizeFilter {
     Lanczos3 = 4,     // ランツォス補間 (ウィンドウ 3)
 }
 
-#[cfg(not(target_os = "windows"))]
-unsafe extern "C" {
-    pub fn malloc(size: usize) -> *mut u8;
-    pub fn free(ptr: *mut u8);
-}
-
-#[cfg(target_os = "windows")]
-unsafe extern "system" {
-    pub fn malloc(size: usize) -> *mut u8;
-    pub fn free(ptr: *mut u8);
-}
-
 /// rsimage メモリアロケーション関数
 ///
 /// # 引数
@@ -92,7 +87,7 @@ pub extern "system" fn rsimage_alloc(size: usize) -> *mut u8 {
     if size == 0 {
         return std::ptr::null_mut();
     }
-    unsafe { malloc(size) }
+    unsafe { libc::malloc(size) as *mut u8 }
 }
 
 /// rsimage メモリ解放関数
@@ -104,5 +99,5 @@ pub extern "system" fn rsimage_free(image_data: *mut u8) {
     if image_data.is_null() {
         return;
     }
-    unsafe { free(image_data) };
+    unsafe { libc::free(image_data as *mut c_void) };
 }

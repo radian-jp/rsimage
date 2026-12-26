@@ -1,0 +1,257 @@
+use super::*;
+use crate::generic_decoder::*;
+use image::codecs::jpeg::JpegEncoder;
+use image::{GenericImageView, Rgb};
+
+/// 左上=赤、右上=緑、左下=青、右下=白
+fn quadrants(width: u32, height: u32) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, y| match (x < width / 2, y < height / 2) {
+        (true, true) => Rgb([255, 0, 0]),
+        (false, true) => Rgb([0, 255, 0]),
+        (true, false) => Rgb([0, 0, 255]),
+        (false, false) => Rgb([255, 255, 255]),
+    })
+}
+
+fn jpeg(image: &RgbImage) -> Vec<u8> {
+    let mut data = vec![];
+    JpegEncoder::new_with_quality(&mut data, 95).encode_image(image).unwrap();
+    data
+}
+
+fn encode(image: &RgbImage, format: ImageFormat) -> Vec<u8> {
+    let mut data = Cursor::new(vec![]);
+    image.write_to(&mut data, format).unwrap();
+    data.into_inner()
+}
+
+/// JPEG に Exif の向きを付ける
+fn with_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+    let mut exif = b"\xFF\xE1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    [&jpeg[..2], &exif, &jpeg[2..]].concat()
+}
+
+fn resize(size: u32) -> Option<Resize> {
+    Some(Resize { width: size, height: size, filter: FilterType::Triangle })
+}
+
+/// 四隅の色を、左上、右上、左下、右下の順に文字で返す
+fn corners(image: &RgbaImage) -> String {
+    let (w, h) = image.dimensions();
+    [(w / 4, h / 4), (w * 3 / 4, h / 4), (w / 4, h * 3 / 4), (w * 3 / 4, h * 3 / 4)]
+        .iter()
+        .map(|&(x, y)| match image.get_pixel(x, y).0.map(|v| v > 128) {
+            [true, false, false, true] => 'R',
+            [false, true, false, true] => 'G',
+            [false, false, true, true] => 'B',
+            [true, true, true, true] => 'W',
+            _ => '?',
+        })
+        .collect()
+}
+
+fn call(data: &[u8]) -> (RSIDecodeResult, RSIDecodedImage) {
+    let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
+    let result = rsimage_generic_decode_resize_memory(
+        data.as_ptr(),
+        data.len() as u32,
+        120,
+        120,
+        RSIResizeFilter::Triangle,
+        RSIPixelFormat::BGRA,
+        None,
+        &mut output,
+    );
+    (result, output)
+}
+
+#[test]
+fn all_orientations() {
+    let source = jpeg(&quadrants(400, 200));
+    for (value, expected) in [
+        (1, "RGBW"),
+        (2, "GRWB"),
+        (3, "WBGR"),
+        (4, "BWRG"),
+        (5, "RBGW"),
+        (6, "BRWG"),
+        (7, "WGBR"),
+        (8, "GWRB"),
+    ] {
+        let data = with_orientation(&source, value);
+        let swapped = value >= 5;
+
+        let full = decode(&data, None, RSIPixelFormat::RGBA).unwrap();
+        assert_eq!(full.dimensions(), if swapped { (200, 400) } else { (400, 200) });
+        assert_eq!(corners(&full), expected, "orientation {value}");
+
+        let small = decode(&data, resize(100), RSIPixelFormat::RGBA).unwrap();
+        assert_eq!(small.dimensions(), if swapped { (50, 100) } else { (100, 50) });
+        assert_eq!(corners(&small), expected, "orientation {value}");
+    }
+}
+
+#[test]
+fn oriented_image_fits_non_square_box() {
+    let data = with_orientation(&jpeg(&quadrants(400, 200)), 6);
+    let fit = Resize { width: 40, height: 200, filter: FilterType::Triangle };
+    let image = decode(&data, Some(fit), RSIPixelFormat::RGBA).unwrap();
+    assert_eq!(image.dimensions(), (40, 80));
+}
+
+#[test]
+fn pixel_order() {
+    for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+        let data = encode(&quadrants(400, 200), format);
+        for size in [None, resize(100)] {
+            assert_eq!(corners(&decode(&data, size, RSIPixelFormat::RGBA).unwrap()), "RGBW");
+            assert_eq!(corners(&decode(&data, size, RSIPixelFormat::BGRA).unwrap()), "BGRW");
+        }
+    }
+}
+
+/// 縮小しながら展開しても、原寸で展開してから縮小した場合とサイズが同じで、見た目もほぼ変わらない
+#[test]
+fn scaled_jpeg_matches_full_decode() {
+    let source = |w: u32, h: u32| {
+        RgbImage::from_fn(w, h, |x, y| {
+            let wave = |v: f32| (127.0 + 120.0 * v.sin()) as u8;
+            Rgb([wave(x as f32 / 31.0), wave(y as f32 / 23.0), wave((x + y) as f32 / 47.0)])
+        })
+    };
+    for (w, h) in [(1, 1), (7, 900), (100, 80), (121, 119), (641, 479), (1999, 1333), (900, 7)] {
+        let data = jpeg(&source(w, h));
+        let actual = decode(&data, resize(120), RSIPixelFormat::RGBA).unwrap();
+        let full = image::load_from_memory(&data).unwrap();
+        let (tw, th) = resize(120).unwrap().target_size(w, h);
+        let expected = full.resize_exact(tw, th, FilterType::Triangle).to_rgba8();
+        assert_eq!(actual.dimensions(), expected.dimensions());
+        let total: u64 = actual.iter().zip(expected.iter()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+        let average = total as f64 / actual.len() as f64;
+        assert!(average < 3.0, "{w}x{h}: {average}");
+    }
+}
+
+#[test]
+fn grayscale_and_small_images() {
+    let gray = image::GrayImage::from_pixel(300, 200, image::Luma([90]));
+    let mut data = vec![];
+    JpegEncoder::new(&mut data).encode_image(&gray).unwrap();
+    let image = decode(&data, resize(120), RSIPixelFormat::BGRA).unwrap();
+    assert_eq!(image.dimensions(), (120, 80));
+    assert!(image.pixels().all(|p| p.0[..3].iter().all(|v| v.abs_diff(90) < 3) && p.0[3] == 255));
+
+    let small = decode(&jpeg(&quadrants(40, 20)), resize(120), RSIPixelFormat::RGBA).unwrap();
+    assert_eq!(small.dimensions(), (40, 20));
+}
+
+#[test]
+fn errors() {
+    assert!(call(b"not an image, just some text").0 == RSIDecodeResult::UnsupportedFormat);
+    let png = encode(&quadrants(64, 64), ImageFormat::Png);
+    assert!(call(&png[..png.len() / 2]).0 == RSIDecodeResult::FrameDecodeFailure);
+    assert!(call(&[]).0 == RSIDecodeResult::InvalidInput);
+    // 途中で切れた JPEG は、読めた部分を表示するか、エラーにする
+    let data = jpeg(&quadrants(400, 200));
+    let (result, output) = call(&data[..data.len() / 2]);
+    assert!(result == RSIDecodeResult::Ok || result == RSIDecodeResult::FrameDecodeFailure);
+    rsimage_free(output.image_data);
+}
+
+/// ヘッダーだけが巨大なサイズの JPEG でも、メモリを使い切らない
+#[test]
+fn huge_jpeg_header() {
+    let mut data = jpeg(&quadrants(64, 64));
+    let sof = data.windows(2).position(|x| x == [0xFF, 0xC0]).unwrap();
+    data[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xDC, 0xFF, 0xDC]);
+    assert!(decode_jpeg(&data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(decode(&data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::AllocationFailure));
+}
+
+#[test]
+fn panic_becomes_error() {
+    let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
+    let result = unsafe { export([0u8].as_ptr(), 1, Output::Memory(None), &mut output, |_| panic!("test")) };
+    assert!(result == RSIDecodeResult::InternalError);
+    assert!(output.image_data.is_null());
+}
+
+#[test]
+fn callback_output() {
+    unsafe extern "system" fn allocate(
+        width: u32,
+        height: u32,
+        required_bytes: usize,
+        user_data: *mut c_void,
+        out_buffer: *mut RSIExternalBuffer,
+    ) -> RSIDecodeResult {
+        assert_eq!(required_bytes, (width * height * 4) as usize);
+        let buffer = unsafe { &mut *(user_data as *mut Vec<u8>) };
+        if buffer.capacity() == 1 {
+            return RSIDecodeResult::AllocationFailure;
+        }
+        buffer.resize(required_bytes, 0);
+        unsafe {
+            (*out_buffer).data = buffer.as_mut_ptr();
+            (*out_buffer).capacity = required_bytes;
+            (*out_buffer).image_object_handle = 1234 as *mut c_void;
+        }
+        RSIDecodeResult::Ok
+    }
+
+    let data = jpeg(&quadrants(400, 200));
+    let run = |callback, buffer: &mut Vec<u8>| {
+        let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
+        let result = rsimage_generic_decode_resize_callback(
+            data.as_ptr(),
+            data.len() as u32,
+            100,
+            100,
+            RSIResizeFilter::Triangle,
+            RSIPixelFormat::RGBA,
+            callback,
+            buffer as *mut Vec<u8> as *mut c_void,
+            &mut output,
+        );
+        (result, output)
+    };
+
+    let mut buffer = vec![];
+    let (result, output) = run(Some(allocate as RSIAllocateExternalBufferFn), &mut buffer);
+    assert!(result == RSIDecodeResult::Ok);
+    assert_eq!((output.width, output.height, output.size), (100, 50, 20000));
+    assert!(output.image_data.is_null() && output.image_object_handle as usize == 1234);
+    assert_eq!(corners(&RgbaImage::from_raw(100, 50, buffer).unwrap()), "RGBW");
+
+    let mut failing = Vec::with_capacity(1);
+    assert!(run(Some(allocate as RSIAllocateExternalBufferFn), &mut failing).0 == RSIDecodeResult::AllocationFailure);
+    assert!(run(None, &mut vec![]).0 == RSIDecodeResult::InvalidInput);
+}
+
+#[test]
+fn other_formats() {
+    for format in [ImageFormat::Bmp, ImageFormat::Gif, ImageFormat::Tiff, ImageFormat::WebP] {
+        let data = encode(&quadrants(400, 200), format);
+        let image = decode(&data, resize(100), RSIPixelFormat::RGBA).unwrap();
+        assert_eq!(image.dimensions(), (100, 50), "{format:?}");
+        assert_eq!(corners(&image), "RGBW", "{format:?}");
+        assert_eq!(image::load_from_memory(&data).unwrap().dimensions(), (400, 200));
+    }
+}
+
+/// turbojpeg で RGB に変換できない CMYK の JPEG も、image クレートで展開できる
+#[test]
+fn cmyk_jpeg_falls_back() {
+    let pixels = vec![200u8; 64 * 64 * 4];
+    let source = turbojpeg::Image {
+        pixels: pixels.as_slice(),
+        width: 64,
+        pitch: 64 * 4,
+        height: 64,
+        format: turbojpeg::PixelFormat::CMYK,
+    };
+    let data = turbojpeg::compress(source, 95, turbojpeg::Subsamp::None).unwrap();
+    assert!(decode_jpeg(&data, None, RSIPixelFormat::RGBA).is_err());
+    assert_eq!(decode(&data, resize(32), RSIPixelFormat::RGBA).unwrap().dimensions(), (32, 32));
+}
