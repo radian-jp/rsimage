@@ -2,9 +2,11 @@ mod rsimage_common;
 mod decoder;
 mod jpg_decoder;
 mod generic_decoder;
+mod document;
 mod pdf;
+mod tiff_pages;
 
 pub use rsimage_common::*;
 pub use jpg_decoder::*;
 pub use generic_decoder::*;
-pub use pdf::*;
+pub use document::*;

@@ -6,7 +6,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage, RgbaImage};
 use mp4parse::{ImageMirror, ImageRotation, ParseStrictness};
 use std::ffi::c_void;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use turbojpeg::{Decompressor, ScalingFactor};
 
@@ -37,13 +37,7 @@ impl Resize {
 
     /// 向きを直すと縦横が入れ替わる場合に、直す前の画像に対する指定に変換する
     fn before_orientation(self, orientation: Orientation) -> Self {
-        match orientation {
-            Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH => Self { width: self.height, height: self.width, ..self },
-            _ => self,
-        }
+        if swaps_size(orientation) { Self { width: self.height, height: self.width, ..self } } else { self }
     }
 }
 
@@ -130,9 +124,17 @@ pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output
     Ok(())
 }
 
+/// 形式を判別する。image クレートが判別しない BigTIFF にも対応する
+pub(crate) fn guess_format(data: &[u8]) -> Result<ImageFormat> {
+    if data.starts_with(b"II\x2B\0") || data.starts_with(b"MM\0\x2B") {
+        return Ok(ImageFormat::Tiff);
+    }
+    image::guess_format(data).map_err(to_result)
+}
+
 /// 形式を自動判別して展開する。戻り値の画素の並びは `format` で指定した順になる
 pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
-    let image_format = image::guess_format(data).map_err(to_result)?;
+    let image_format = guess_format(data)?;
 
     // CMYK など turbojpeg で展開できない JPEG は、image クレートで展開する
     if image_format == ImageFormat::Jpeg
@@ -141,16 +143,24 @@ pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat
         return Ok(image);
     }
 
-    let mut decoder = ImageReader::with_format(Cursor::new(data), image_format)
+    decode_reader(Cursor::new(data), image_format, data, resize, format)
+}
+
+/// image クレートで展開する。`data` は、向きの情報を調べるためのファイル全体
+pub(crate) fn decode_reader(
+    reader: impl BufRead + Seek,
+    image_format: ImageFormat,
+    data: &[u8],
+    resize: Option<Resize>,
+    format: RSIPixelFormat,
+) -> Result<RgbaImage> {
+    let mut decoder = ImageReader::with_format(reader, image_format)
         .into_decoder()
         .map_err(to_result)?;
     if decoder.total_bytes() > MAX_IMAGE_BYTES {
         return Err(RSIDecodeResult::AllocationFailure);
     }
-    let orientation = match image_format {
-        ImageFormat::Avif => avif_orientation(data),
-        _ => decoder.orientation().unwrap_or(Orientation::NoTransforms),
-    };
+    let orientation = orientation(&mut decoder, image_format, data);
     let image = DynamicImage::from_decoder(decoder).map_err(to_result)?;
 
     let size = (image.width(), image.height());
@@ -232,6 +242,27 @@ fn scaling_factor(width: usize, height: usize, target_width: usize, target_heigh
         .unwrap_or(ScalingFactor::ONE)
 }
 
+/// 向きの情報を取得する。取得できない場合は、そのままの向きとする
+pub(crate) fn orientation(decoder: &mut impl ImageDecoder, image_format: ImageFormat, data: &[u8]) -> Orientation {
+    match image_format {
+        ImageFormat::Avif => avif_orientation(data),
+        _ => decoder.orientation().unwrap_or(Orientation::NoTransforms),
+    }
+}
+
+/// 向きを直した後の大きさを求める
+pub(crate) fn oriented_size((width, height): (u32, u32), orientation: Orientation) -> (u32, u32) {
+    if swaps_size(orientation) { (height, width) } else { (width, height) }
+}
+
+/// 向きを直すと縦横が入れ替わるかどうか
+fn swaps_size(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+    )
+}
+
 /// Exif の向きを取得する。取得できない場合は、そのままの向きとする
 fn jpeg_orientation(data: &[u8]) -> Orientation {
     image::codecs::jpeg::JpegDecoder::new(Cursor::new(data))
@@ -292,7 +323,7 @@ fn transform(
     image.into_rgba8()
 }
 
-fn to_result(error: ImageError) -> RSIDecodeResult {
+pub(crate) fn to_result(error: ImageError) -> RSIDecodeResult {
     match error {
         ImageError::Unsupported(_) => RSIDecodeResult::UnsupportedFormat,
         ImageError::Limits(_) => RSIDecodeResult::AllocationFailure,

@@ -4,7 +4,7 @@ use image::imageops::FilterType;
 use std::ffi::c_void;
 
 impl RSIResizeFilter {
-    fn to_image_filter(self) -> FilterType {
+    pub(crate) fn to_image_filter(self) -> FilterType {
         match self {
             RSIResizeFilter::Nearest => FilterType::Nearest,
             RSIResizeFilter::Triangle => FilterType::Triangle,

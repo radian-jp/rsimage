@@ -1,6 +1,6 @@
 //! PDF のページの描画
 
-use crate::decoder::{MAX_IMAGE_BYTES, Output, Result, write_output};
+use crate::decoder::{MAX_IMAGE_BYTES, Result};
 use crate::rsimage_common::*;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::font::{FallbackFontQuery, FontData, FontQuery};
@@ -10,24 +10,22 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use image::RgbaImage;
 use std::collections::HashMap;
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// 1 ページの幅と高さの上限（ピクセル）。描画に使うライブラリは u16 で扱う
 const MAX_PAGE_PIXELS: u32 = 16384;
 
-/// 開いた PDF。複数のスレッドから同時に描画できる
-pub struct RSIPdfDocument {
+/// 開いた PDF のページ
+pub(crate) struct PdfPages {
     pdf: Pdf,
     settings: InterpreterSettings,
 }
 
-impl RSIPdfDocument {
-    fn open(data: Vec<u8>) -> Result<Self> {
-        let pdf = Pdf::new(data).map_err(|x| match x {
+impl PdfPages {
+    /// `data` はコピーせず、閉じるまで参照し続ける
+    pub fn open(data: impl AsRef<[u8]> + Send + Sync + 'static) -> Result<Self> {
+        let pdf = Pdf::new(Arc::new(data)).map_err(|x| match x {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => RSIDecodeResult::PasswordRequired,
             LoadPdfError::Decryption(_) => RSIDecodeResult::UnsupportedFormat,
             LoadPdfError::Invalid => RSIDecodeResult::HeaderParseFailure,
@@ -36,8 +34,12 @@ impl RSIPdfDocument {
         Ok(Self { pdf, settings })
     }
 
+    pub fn len(&self) -> usize {
+        self.pdf.pages().len()
+    }
+
     /// ページの大きさ（ポイント）。回転の指定を反映した向きで返す
-    fn page_size(&self, index: usize) -> Result<(f32, f32)> {
+    pub fn page_size(&self, index: usize) -> Result<(f32, f32)> {
         let page = self.pdf.pages().get(index).ok_or(RSIDecodeResult::InvalidInput)?;
         let (width, height) = page.render_dimensions();
         if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
@@ -48,7 +50,7 @@ impl RSIPdfDocument {
     }
 
     /// 縦横比を維持して、`max_width` × `max_height` に収まる最大の大きさで描画する。背景は白
-    fn render(&self, index: usize, max_width: u32, max_height: u32, format: RSIPixelFormat) -> Result<RgbaImage> {
+    pub fn render(&self, index: usize, max_width: u32, max_height: u32, format: RSIPixelFormat) -> Result<RgbaImage> {
         let (page_width, page_height) = self.page_size(index)?;
         let (max_width, max_height) = (max_width.min(MAX_PAGE_PIXELS), max_height.min(MAX_PAGE_PIXELS));
         let scale = (max_width as f32 / page_width).min(max_height as f32 / page_height);
@@ -123,103 +125,6 @@ fn load_system_font(file_name: &str) -> Option<FontData> {
         .clone()
 }
 
-/// パニックが起きてもエラーとして返し、呼び出し元のプロセスを終了させない
-fn guard(action: impl FnOnce() -> Result<()>) -> RSIDecodeResult {
-    match catch_unwind(AssertUnwindSafe(action)) {
-        Ok(Ok(())) => RSIDecodeResult::Ok,
-        Ok(Err(error)) => error,
-        Err(_) => RSIDecodeResult::InternalError,
-    }
-}
-
-/// PDF を開く。ファイルはすべてメモリに読み込み、開いたままにしない。
-///
-/// # 引数
-/// - `path`: ファイルのパス（null 終端の UTF-16）
-/// - `document`: 開いた PDF を格納するポインタ（`rsimage_pdf_close` での解放が必要）
-/// - `page_count`: ページ数を格納するポインタ
-#[unsafe(no_mangle)]
-pub extern "system" fn rsimage_pdf_open(
-    path: *const u16,
-    document: *mut *mut RSIPdfDocument,
-    page_count: *mut u32,
-) -> RSIDecodeResult {
-    if path.is_null() || document.is_null() || page_count.is_null() {
-        return RSIDecodeResult::InvalidInput;
-    }
-
-    guard(|| {
-        let path = unsafe {
-            let length = (0..).take_while(|&x| *path.add(x) != 0).count();
-            OsString::from_wide(std::slice::from_raw_parts(path, length))
-        };
-        let data = std::fs::read(path).map_err(|_| RSIDecodeResult::FileReadFailure)?;
-        let opened = RSIPdfDocument::open(data)?;
-        unsafe {
-            *page_count = opened.pdf.pages().len() as u32;
-            *document = Box::into_raw(Box::new(opened));
-        }
-        Ok(())
-    })
-}
-
-/// ページの大きさ（ポイント、1/72 インチ）を取得する。
-///
-/// # 引数
-/// - `page_index`: ページの番号（0 から）
-#[unsafe(no_mangle)]
-pub extern "system" fn rsimage_pdf_page_size(
-    document: *const RSIPdfDocument,
-    page_index: u32,
-    width: *mut f32,
-    height: *mut f32,
-) -> RSIDecodeResult {
-    if document.is_null() || width.is_null() || height.is_null() {
-        return RSIDecodeResult::InvalidInput;
-    }
-
-    guard(|| {
-        let size = unsafe { &*document }.page_size(page_index as usize)?;
-        unsafe { (*width, *height) = size };
-        Ok(())
-    })
-}
-
-/// 縦横比を維持して、`max_width` × `max_height` に収まる最大の大きさでページを描画する。
-/// 画像の縮小と違い、元の大きさより拡大することもある。同じ PDF を、複数のスレッドから同時に描画できる。
-///
-/// # 引数
-/// - `page_index`: ページの番号（0 から）
-/// - `allocator`: メモリの確保関数（null の場合は `rsimage_alloc` で確保する）
-/// - `output`: 結果を格納するポインタ
-#[unsafe(no_mangle)]
-pub extern "system" fn rsimage_pdf_render_page(
-    document: *const RSIPdfDocument,
-    page_index: u32,
-    max_width: u32,
-    max_height: u32,
-    format: RSIPixelFormat,
-    allocator: Option<RSIAllocateFn>,
-    output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
-    if document.is_null() || max_width == 0 || max_height == 0 || output.is_null() {
-        return RSIDecodeResult::InvalidInput;
-    }
-
-    guard(|| {
-        let image = unsafe { &*document }.render(page_index as usize, max_width, max_height, format)?;
-        unsafe { write_output(&image, Output::Memory(allocator), output) }
-    })
-}
-
-/// PDF を閉じる。描画中のスレッドがないときに呼び出すこと
-#[unsafe(no_mangle)]
-pub extern "system" fn rsimage_pdf_close(document: *mut RSIPdfDocument) {
-    if !document.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(document) })));
-    }
-}
-
 #[cfg(test)]
 #[path = "pdf_tests.rs"]
-mod tests;
+pub(crate) mod tests;

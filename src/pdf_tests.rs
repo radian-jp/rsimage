@@ -1,5 +1,4 @@
 use super::*;
-use std::os::windows::ffi::OsStrExt;
 
 /// オブジェクトの一覧から PDF を作る。1 番目がカタログになる
 fn build(objects: &[String]) -> Vec<u8> {
@@ -32,12 +31,12 @@ fn single_page(media_box: &str, page: &str, content: &str, extra: &[&str]) -> Ve
 }
 
 /// 左上だけが赤い 200x100 のページ
-fn red_corner(page: &str) -> Vec<u8> {
+pub(crate) fn red_corner(page: &str) -> Vec<u8> {
     single_page("0 0 200 100", page, "1 0 0 rg 0 50 100 50 re f", &[])
 }
 
-fn open(data: Vec<u8>) -> RSIPdfDocument {
-    RSIPdfDocument::open(data).ok().unwrap()
+fn open(data: Vec<u8>) -> PdfPages {
+    PdfPages::open(data).ok().unwrap()
 }
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -107,7 +106,7 @@ fn draws_japanese_without_embedded_font() {
 #[test]
 fn rejects_invalid_data() {
     for data in [vec![], vec![0; 1000], b"%PDF-1.7\n".to_vec()] {
-        assert_eq!(RSIPdfDocument::open(data).err(), Some(RSIDecodeResult::HeaderParseFailure));
+        assert_eq!(PdfPages::open(data).err(), Some(RSIDecodeResult::HeaderParseFailure));
     }
     let document = open(red_corner(""));
     assert_eq!(document.render(1, 100, 100, RSIPixelFormat::RGBA), Err(RSIDecodeResult::InvalidInput));
@@ -117,45 +116,10 @@ fn rejects_invalid_data() {
 fn survives_broken_data() {
     let source = red_corner("/Rotate 90");
     for length in 0..source.len() {
-        if let Ok(document) = RSIPdfDocument::open(source[..length].to_vec()) {
-            for page in 0..document.pdf.pages().len() {
+        if let Ok(document) = PdfPages::open(source[..length].to_vec()) {
+            for page in 0..document.len() {
                 let _ = document.render(page, 50, 50, RSIPixelFormat::RGBA);
             }
         }
     }
-}
-
-#[test]
-fn exported_functions_work_together() {
-    let path = std::env::temp_dir().join(format!("rsimage_テスト_{}.pdf", std::process::id()));
-    std::fs::write(&path, red_corner("")).unwrap();
-    let wide = |x: &Path| x.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-
-    let (mut document, mut count) = (std::ptr::null_mut(), 0);
-    let result = rsimage_pdf_open(wide(&path).as_ptr(), &mut document, &mut count);
-
-    // 開いた後は、ファイルを削除できる
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!((result, count), (RSIDecodeResult::Ok, 1));
-
-    let (mut width, mut height) = (0.0, 0.0);
-    assert_eq!(rsimage_pdf_page_size(document, 0, &mut width, &mut height), RSIDecodeResult::Ok);
-    assert_eq!((width, height), (200.0, 100.0));
-
-    let mut output = RSIDecodedImage {
-        width: 0,
-        height: 0,
-        size: 0,
-        image_data: std::ptr::null_mut(),
-        image_object_handle: std::ptr::null_mut(),
-    };
-    let result = rsimage_pdf_render_page(document, 0, 100, 100, RSIPixelFormat::RGBA, None, &mut output);
-    assert_eq!(result, RSIDecodeResult::Ok);
-    assert_eq!((output.width, output.height, output.size), (100, 50, 100 * 50 * 4));
-    assert_eq!(unsafe { std::slice::from_raw_parts(output.image_data, 4) }, RED);
-    rsimage_free(output.image_data);
-    rsimage_pdf_close(document);
-
-    let result = rsimage_pdf_open(wide(&path).as_ptr(), &mut document, &mut count);
-    assert_eq!(result, RSIDecodeResult::FileReadFailure);
 }

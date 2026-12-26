@@ -12,10 +12,8 @@ pub enum RSIDecodeResult {
     UnsupportedFormat = -5,
     /// デコーダー内部の想定外のエラー
     InternalError = -6,
-    /// ファイルを読み込めない
-    FileReadFailure = -7,
     /// パスワードが必要な PDF
-    PasswordRequired = -8,
+    PasswordRequired = -7,
 }
 
 #[repr(i32)]
