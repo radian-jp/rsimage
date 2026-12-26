@@ -4,6 +4,7 @@ use crate::rsimage_common::*;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use mp4parse::{ImageMirror, ImageRotation, ParseStrictness};
 use std::ffi::c_void;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -146,7 +147,10 @@ pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat
     if decoder.total_bytes() > MAX_IMAGE_BYTES {
         return Err(RSIDecodeResult::AllocationFailure);
     }
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let orientation = match image_format {
+        ImageFormat::Avif => avif_orientation(data),
+        _ => decoder.orientation().unwrap_or(Orientation::NoTransforms),
+    };
     let image = DynamicImage::from_decoder(decoder).map_err(to_result)?;
 
     let size = (image.width(), image.height());
@@ -233,6 +237,37 @@ fn jpeg_orientation(data: &[u8]) -> Orientation {
     image::codecs::jpeg::JpegDecoder::new(Cursor::new(data))
         .and_then(|mut x| x.orientation())
         .unwrap_or(Orientation::NoTransforms)
+}
+
+/// AVIF の回転（irot）と反転（imir）を取得する。取得できない場合は、そのままの向きとする
+///
+/// image クレートは、これらの情報に対応していない。
+/// AVIF では Exif の向きを表示に使わない仕様のため、Exif は参照しない
+fn avif_orientation(data: &[u8]) -> Orientation {
+    // 展開時と同じ厳しさで解析する
+    let Ok(context) = mp4parse::read_avif(&mut Cursor::new(data), ParseStrictness::Normal) else {
+        return Orientation::NoTransforms;
+    };
+    let rotation = context.image_rotation().unwrap_or(ImageRotation::D0);
+    // 戻り値は context 内の情報を指すポインタで、情報がない場合は null
+    let mirror = context.image_mirror_ptr().ok().and_then(|x| unsafe { x.as_ref() });
+
+    // irot は反時計回り、Orientation は時計回り。回転してから反転する
+    match (rotation, mirror) {
+        (ImageRotation::D0, None) => Orientation::NoTransforms,
+        (ImageRotation::D90, None) => Orientation::Rotate270,
+        (ImageRotation::D180, None) => Orientation::Rotate180,
+        (ImageRotation::D270, None) => Orientation::Rotate90,
+        (ImageRotation::D0, Some(ImageMirror::LeftRight)) => Orientation::FlipHorizontal,
+        (ImageRotation::D90, Some(ImageMirror::LeftRight)) => Orientation::Rotate270FlipH,
+        (ImageRotation::D180, Some(ImageMirror::LeftRight)) => Orientation::FlipVertical,
+        (ImageRotation::D270, Some(ImageMirror::LeftRight)) => Orientation::Rotate90FlipH,
+        // 上下の反転は、180 度の回転と左右の反転を合わせたものと同じ
+        (ImageRotation::D0, Some(ImageMirror::TopBottom)) => Orientation::FlipVertical,
+        (ImageRotation::D90, Some(ImageMirror::TopBottom)) => Orientation::Rotate90FlipH,
+        (ImageRotation::D180, Some(ImageMirror::TopBottom)) => Orientation::FlipHorizontal,
+        (ImageRotation::D270, Some(ImageMirror::TopBottom)) => Orientation::Rotate270FlipH,
+    }
 }
 
 /// 画像を縮小し、向きを直す

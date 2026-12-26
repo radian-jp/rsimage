@@ -32,6 +32,27 @@ fn with_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
     [&jpeg[..2], &exif, &jpeg[2..]].concat()
 }
 
+/// 64x32 の quadrants の AVIF に、回転（反時計回りに 90 度単位）と反転（0=上下、1=左右）を付ける
+fn avif(rotation: Option<u8>, mirror: Option<u8>) -> Vec<u8> {
+    // 向きの情報として irot と imir の両方が入っている
+    let mut data = include_bytes!("testdata/orientation.avif").to_vec();
+    let position = |name: &[u8]| data.windows(4).position(|x| x == name).unwrap();
+    let (irot, imir, ipma) = (position(b"irot"), position(b"imir"), position(b"ipma"));
+
+    // 使わない情報は、ipma の末尾にある画像との関連付けを無効（0）にする
+    let size = u32::from_be_bytes(data[ipma - 4..ipma].try_into().unwrap()) as usize;
+    let end = ipma - 4 + size;
+    match rotation {
+        Some(value) => data[irot + 4] = value,
+        None => data[end - 2] = 0,
+    }
+    match mirror {
+        Some(value) => data[imir + 4] = value,
+        None => data[end - 1] = 0,
+    }
+    data
+}
+
 fn resize(size: u32) -> Option<Resize> {
     Some(Resize { width: size, height: size, filter: FilterType::Triangle })
 }
@@ -89,6 +110,47 @@ fn all_orientations() {
         let small = decode(&data, resize(100), RSIPixelFormat::RGBA).unwrap();
         assert_eq!(small.dimensions(), if swapped { (50, 100) } else { (100, 50) });
         assert_eq!(corners(&small), expected, "orientation {value}");
+    }
+}
+
+#[test]
+fn avif_orientations() {
+    for (rotation, mirror, expected) in [
+        (None, None, "RGBW"),
+        (Some(0), None, "RGBW"),
+        (Some(1), None, "GWRB"),
+        (Some(2), None, "WBGR"),
+        (Some(3), None, "BRWG"),
+        (None, Some(0), "BWRG"),
+        (None, Some(1), "GRWB"),
+        (Some(0), Some(0), "BWRG"),
+        (Some(1), Some(0), "RBGW"),
+        (Some(2), Some(0), "GRWB"),
+        (Some(3), Some(0), "WGBR"),
+        (Some(0), Some(1), "GRWB"),
+        (Some(1), Some(1), "WGBR"),
+        (Some(2), Some(1), "BWRG"),
+        (Some(3), Some(1), "RBGW"),
+    ] {
+        let data = avif(rotation, mirror);
+        let swapped = matches!(rotation, Some(1 | 3));
+
+        let full = decode(&data, None, RSIPixelFormat::RGBA).unwrap();
+        assert_eq!(full.dimensions(), if swapped { (32, 64) } else { (64, 32) });
+        assert_eq!(corners(&full), expected, "irot {rotation:?}, imir {mirror:?}");
+
+        let small = decode(&data, resize(32), RSIPixelFormat::RGBA).unwrap();
+        assert_eq!(small.dimensions(), if swapped { (16, 32) } else { (32, 16) });
+        assert_eq!(corners(&small), expected, "irot {rotation:?}, imir {mirror:?}");
+    }
+}
+
+#[test]
+fn broken_avif() {
+    let data = avif(Some(1), Some(1));
+    for size in 1..data.len() {
+        let _ = avif_orientation(&data[..size]);
+        assert!(call(&data[..size]).0 != RSIDecodeResult::Ok || size > data.len() / 2);
     }
 }
 
