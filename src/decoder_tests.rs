@@ -231,6 +231,59 @@ fn huge_jpeg_header() {
     assert!(decode(&data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::AllocationFailure));
 }
 
+/// 16384x16384 の RGBA まで展開できる。変換で大きくなるグレースケールは、出力の大きさも制限する
+#[test]
+fn size_limits() {
+    let check = |w: u32, h: u32, channels: u64, resize| {
+        check_size((w, h), w as u64 * h as u64 * channels, resize, DEFAULT_MAX_IMAGE_BYTES)
+    };
+    assert!(check(18487, 9158, 4, None).is_ok());
+    assert!(check(16384, 16384, 4, None).is_ok());
+    assert!(check(16385, 16384, 4, None) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check(16385, 16384, 4, resize(120)) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check(30000, 30000, 1, None) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check(30000, 30000, 1, resize(120)).is_ok());
+    assert!(check(u32::MAX, u32::MAX, 0, None) == Err(RSIDecodeResult::AllocationFailure));
+
+    // 上限を上げても、出力は 2GB 未満に限る
+    let bytes = |size: u64| size * size * 4;
+    assert!(check_size((20000, 20000), bytes(20000), None, u64::MAX).is_ok());
+    assert!(check_size((23171, 23171), bytes(23171), None, u64::MAX) == Err(RSIDecodeResult::AllocationFailure));
+}
+
+/// ほかのテストと同時に実行されるため、上限を下げずに確認する
+#[test]
+fn set_max_image_bytes() {
+    assert_eq!(max_image_bytes(), DEFAULT_MAX_IMAGE_BYTES);
+    rsimage_set_max_image_bytes(u64::MAX);
+    assert_eq!(max_image_bytes(), u64::MAX);
+    let data = encode(&quadrants(64, 64), ImageFormat::Png);
+    assert!(decode(&data, None, RSIPixelFormat::RGBA).is_ok());
+    rsimage_set_max_image_bytes(0);
+    assert_eq!(max_image_bytes(), DEFAULT_MAX_IMAGE_BYTES);
+}
+
+/// 4x4 画素ごとに 8 バイトで圧縮する形式（DXT1）の DDS。左上=赤、右上=緑、左下=青、右下=白
+#[test]
+fn dds() {
+    let mut data = b"DDS ".to_vec();
+    let mut header = [0u32; 31];
+    // 大きさ、フラグ、高さ、幅、データの大きさ
+    header[..5].copy_from_slice(&[124, 0x81007, 8, 8, 32]);
+    header[18..21].copy_from_slice(&[32, 4, u32::from_le_bytes(*b"DXT1")]);
+    header[26] = 0x1000;
+    data.extend(header.iter().flat_map(|x| x.to_le_bytes()));
+    for color in [0xF800u16, 0x07E0, 0x001F, 0xFFFF] {
+        data.extend(color.to_le_bytes());
+        data.extend([0; 6]);
+    }
+
+    let image = decode(&data, None, RSIPixelFormat::RGBA).unwrap();
+    assert_eq!(image.dimensions(), (8, 8));
+    assert_eq!(corners(&image), "RGBW");
+    assert_eq!(corners(&decode(&data, None, RSIPixelFormat::BGRA).unwrap()), "BGRW");
+}
+
 #[test]
 fn panic_becomes_error() {
     let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };

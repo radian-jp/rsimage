@@ -3,15 +3,40 @@
 use crate::rsimage_common::*;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage};
 use mp4parse::{ImageMirror, ImageRotation, ParseStrictness};
 use std::ffi::c_void;
 use std::io::{BufRead, Cursor, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use turbojpeg::{Decompressor, ScalingFactor};
 
-/// 展開した画像の最大サイズ（バイト）。`image` クレートの既定の上限と同じ
-pub(crate) const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// 展開した画像の最大サイズ（バイト）の初期値。1 画素 4 バイトの場合、16384x16384 まで展開できる
+const DEFAULT_MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
+
+static MAX_IMAGE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_MAX_IMAGE_BYTES);
+
+/// 出力する画像（1 画素 4 バイト）の最大サイズ。グレースケールなどは、展開した後の変換で大きくなる
+const MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;
+
+/// `image` クレートが、展開した画像とは別に使う作業用メモリの上限
+const MAX_WORK_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 展開した画像の最大サイズ（バイト）を設定する。以降のすべての展開に使う。PDF の描画には影響しない
+///
+/// 出力する画像（1 画素 4 バイト）は、この設定によらず 2GB 未満に限る
+///
+/// # 引数
+/// - `max_bytes`: 最大サイズ。0 の場合は初期値（1GB）に戻す
+#[unsafe(no_mangle)]
+pub extern "system" fn rsimage_set_max_image_bytes(max_bytes: u64) {
+    let max_bytes = if max_bytes == 0 { DEFAULT_MAX_IMAGE_BYTES } else { max_bytes };
+    MAX_IMAGE_BYTES.store(max_bytes, Ordering::Relaxed);
+}
+
+fn max_image_bytes() -> u64 {
+    MAX_IMAGE_BYTES.load(Ordering::Relaxed)
+}
 
 pub(crate) type Result<T> = std::result::Result<T, RSIDecodeResult>;
 
@@ -154,12 +179,14 @@ pub(crate) fn decode_reader(
     resize: Option<Resize>,
     format: RSIPixelFormat,
 ) -> Result<RgbaImage> {
-    let mut decoder = ImageReader::with_format(reader, image_format)
-        .into_decoder()
-        .map_err(to_result)?;
-    if decoder.total_bytes() > MAX_IMAGE_BYTES {
-        return Err(RSIDecodeResult::AllocationFailure);
-    }
+    // image クレートの既定の上限は 512MB のため、指定し直す
+    let max_bytes = max_image_bytes();
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(max_bytes.saturating_add(MAX_WORK_BYTES));
+    let mut reader = ImageReader::with_format(reader, image_format);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(to_result)?;
+    check_size(decoder.dimensions(), decoder.total_bytes(), resize, max_bytes)?;
     let orientation = orientation(&mut decoder, image_format, data);
     let image = DynamicImage::from_decoder(decoder).map_err(to_result)?;
 
@@ -171,6 +198,16 @@ pub(crate) fn decode_reader(
         }
     }
     Ok(image)
+}
+
+/// 展開した画像と出力する画像が、上限に収まるかどうかを調べる
+fn check_size((width, height): (u32, u32), decoded_bytes: u64, resize: Option<Resize>, max_bytes: u64) -> Result<()> {
+    let (width, height) = resize.map_or((width, height), |x| x.target_size(width, height));
+    let output_bytes = (width as u64 * height as u64).saturating_mul(4);
+    if decoded_bytes > max_bytes || output_bytes > MAX_OUTPUT_BYTES {
+        return Err(RSIDecodeResult::AllocationFailure);
+    }
+    Ok(())
 }
 
 /// JPEG を turbojpeg で展開する。縮小する場合は、必要な大きさまで縮小しながら展開する
@@ -204,9 +241,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
     let (width, height) = (factor.scale(header.width), factor.scale(header.height));
     let pitch = width * pixel_format.size();
     let bytes = pitch as u64 * height as u64;
-    if bytes > MAX_IMAGE_BYTES {
-        return Err(RSIDecodeResult::AllocationFailure);
-    }
+    check_size((width as u32, height as u32), bytes, resize, max_image_bytes())?;
 
     let mut pixels = vec![0u8; bytes as usize];
     let output = turbojpeg::Image {

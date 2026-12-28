@@ -7,6 +7,7 @@ mod pdf;
 mod tiff_pages;
 
 pub use rsimage_common::*;
+pub use decoder::rsimage_set_max_image_bytes;
 pub use jpg_decoder::*;
 pub use generic_decoder::*;
 pub use document::*;

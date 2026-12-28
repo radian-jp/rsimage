@@ -1,6 +1,6 @@
 //! PDF のページの描画
 
-use crate::decoder::{MAX_IMAGE_BYTES, Result};
+use crate::decoder::Result;
 use crate::rsimage_common::*;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::font::{FallbackFontQuery, FontData, FontQuery};
@@ -15,6 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// 1 ページの幅と高さの上限（ピクセル）。描画に使うライブラリは u16 で扱う
 const MAX_PAGE_PIXELS: u32 = 16384;
+
+/// 描画した画像の最大サイズ（バイト）
+const MAX_RENDER_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 開いた PDF のページ
 pub(crate) struct PdfPages {
@@ -56,7 +59,7 @@ impl PdfPages {
         let scale = (max_width as f32 / page_width).min(max_height as f32 / page_height);
         let width = ((page_width * scale).round() as u32).clamp(1, max_width);
         let height = ((page_height * scale).round() as u32).clamp(1, max_height);
-        if width as u64 * height as u64 * 4 > MAX_IMAGE_BYTES {
+        if width as u64 * height as u64 * 4 > MAX_RENDER_BYTES {
             return Err(RSIDecodeResult::AllocationFailure);
         }
 
