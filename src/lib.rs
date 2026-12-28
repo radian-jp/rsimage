@@ -1,4 +1,5 @@
 mod rsimage_common;
+mod avif;
 mod decoder;
 mod jpg_decoder;
 mod generic_decoder;

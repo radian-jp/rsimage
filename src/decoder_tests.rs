@@ -149,7 +149,7 @@ fn avif_orientations() {
 fn broken_avif() {
     let data = avif(Some(1), Some(1));
     for size in 1..data.len() {
-        let _ = avif_orientation(&data[..size]);
+        let _ = AvifFile::parse(&data[..size]).map(|x| x.orientation());
         assert!(call(&data[..size]).0 != RSIDecodeResult::Ok || size > data.len() / 2);
     }
 }

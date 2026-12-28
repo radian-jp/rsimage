@@ -1290,7 +1290,6 @@ dependencies = [
  "hayro",
  "image",
  "libc",
- "mp4parse",
  "turbojpeg",
 ]
 
