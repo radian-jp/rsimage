@@ -23,55 +23,33 @@
 
 確認しているのは Windows だけです。
 
-## 使い方
+## サンプル
 
-C# で、画像を 256×256 に収まるように縮小して展開する例です。
+画像や PDF の各ページを、512×512 に収まる大きさの BMP で保存するプログラムを、3 つの言語で用意しています。どれも同じ結果になります。
 
-```csharp
-using System.Runtime.InteropServices;
+| 言語 | 場所 | 必要なもの |
+|---|---|---|
+| Rust | [examples/rust](examples/rust) | Rust（1.85 以降）と Visual C++ |
+| C# | [examples/csharp](examples/csharp) | .NET 10 SDK |
+| C | [examples/c](examples/c) | Visual Studio の「C++ によるデスクトップ開発」 |
 
-var file = File.ReadAllBytes("sample.jpg");
-var result = Rsimage.rsimage_generic_decode_resize_memory(
-    file, (uint)file.Length, 256, 256, filter: 1, format: 1, allocator: 0, out var image);
-if (result != 0)
-    throw new InvalidDataException($"展開できませんでした: {result}");
+1. `rsimage.dll` と `dav1d.dll` を、`examples/native` フォルダを作って置きます。[IMV の配布物](https://github.com/radian-jp/IMV.Avalonia/releases/latest)に入っているものを使えます。[ビルド](#ビルド)の環境があれば、置かなくても、実行したときに自動で作ります。
+2. 使いたい言語のフォルダの `run.bat` を実行します。見本の画像と PDF を展開し、`examples/out` に保存します。
 
-try
-{
-    var pixels = new byte[image.Size];
-    Marshal.Copy(image.ImageData, pixels, 0, pixels.Length);
-    Console.WriteLine($"{image.Width}×{image.Height}、左上の画素は B={pixels[0]} G={pixels[1]} R={pixels[2]} A={pixels[3]}");
-}
-finally
-{
-    Rsimage.rsimage_free(image.ImageData);
-}
+ほかのファイルで試すときは、`run.bat` にファイルをドロップするか、引数で指定します。
 
-[StructLayout(LayoutKind.Sequential)]
-struct RSIDecodedImage
-{
-    public uint Width, Height;
-    public nuint Size;
-    public nint ImageData, ImageObjectHandle;
-}
-
-static class Rsimage
-{
-    [DllImport("rsimage.dll")]
-    public static extern int rsimage_generic_decode_resize_memory(
-        byte[] imageData, uint imageDataSize, uint width, uint height,
-        int filter, int format, nint allocator, out RSIDecodedImage output);
-
-    [DllImport("rsimage.dll")]
-    public static extern void rsimage_free(nint imageData);
-}
+```powershell
+.\examples\csharp\run.bat C:\写真\sample.jpg
 ```
+
+C 言語と C++ では、[include/rsimage.h](include/rsimage.h) を使います。リンクに必要な `rsimage.lib` は、[include/rsimage.def](include/rsimage.def) から作れます（作り方は [examples/c/run.bat](examples/c/run.bat) を参照）。
 
 ## API
 
 ### 共通の決まり
 
 - 戻り値は `RSIDecodeResult` です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
+- 宣言は [include/rsimage.h](include/rsimage.h) と同じものです
 - 呼び出し規約は `extern "system"` です（32 ビットの Windows では stdcall）
 - 画素は 1 画素 4 バイトで、左上から右下へ、行の間を空けずに並びます。1 行は `width × 4` バイトです。アルファは、色に掛けていない値です
 - どの関数も、複数のスレッドから同時に呼び出せます
@@ -226,9 +204,13 @@ void __stdcall rsimage_set_max_image_bytes(uint64_t max_bytes);
 Rust（1.92 以降）、Visual Studio の「C++ によるデスクトップ開発」、CMake、NASM、pkg-config と、dav1d が必要です。
 
 ```powershell
-cargo build --release --target x86_64-pc-windows-msvc
+.\build64.bat
 cargo test --release --target x86_64-pc-windows-msvc
 ```
+
+`target\x86_64-pc-windows-msvc\release` に `rsimage.dll` ができます。`cargo build` でもビルドできますが、ライブラリの場所（`C:\Users\ユーザー名\.cargo\…`）が DLL の中に残ります。配布する場合は、これを置き換える `build64.bat` を使ってください。
+
+Visual C++ の実行用の部品は、DLL の中に組み込みます（`.cargo/config.toml`）。dav1d も、部品を組み込んだものを使ってください。
 
 実行するには、`rsimage.dll` と同じ場所に `dav1d.dll` が必要です。環境の作り方は、IMV の [README](https://github.com/radian-jp/IMV.Avalonia#画像デコード用-dll-の更新) にまとめています。
 

@@ -1,0 +1,4 @@
+# Visual C++ の実行用の部品（VCRUNTIME140.dll）を DLL の中に組み込む。
+# 部品が入っていない PC では、必要とする DLL を読み込めないため
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

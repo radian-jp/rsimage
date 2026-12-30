@@ -13,3 +13,8 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "dds
 libc = "0.2.186"
 # PDF の描画に使用
 hayro = "0.10.0"
+
+[profile.release]
+lto = true
+opt-level = 2
+strip = "symbols"
