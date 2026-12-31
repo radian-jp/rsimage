@@ -52,7 +52,7 @@ C 言語と C++ では、[include/rsimage.h](include/rsimage.h) を使います�
 
 - 戻り値は `RSIDecodeResult`（圧縮する関数は `RSIEncodeResult`、変換する関数は `RSIConvertResult`）です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
 - 宣言は [include/rsimage.h](include/rsimage.h) と同じものです
-- 呼び出し規約は `extern "system"` です（32 ビットの Windows では stdcall）
+- 呼び出し規約は `extern "system"` です
 - 画素は 1 画素 4 バイトで、左上から右下へ、行の間を空けずに並びます。1 行は `width × 4` バイトです。アルファは、色に掛けていない値です
 - どの関数も、複数のスレッドから同時に呼び出せます
 - 内部で起きたパニックは `InternalError` として返します

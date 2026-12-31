@@ -1,5 +1,5 @@
 @echo off
-rem Builds rsimage.dll into target\<target>\release. Called from build64.bat and build32.bat.
+rem Builds rsimage.dll into target\<target>\release. Called from build64.bat.
 rem Usage: build.bat <target> [--no-pause]
 rem If building turbojpeg-sys fails, set CMAKE_GENERATOR=NMake Makefiles
 setlocal
