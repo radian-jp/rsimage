@@ -2339,7 +2339,7 @@ MIT License
 Used by:
 - adler2 2.0.1
   https://github.com/oyvindln/adler2
-- anyhow 1.0.98
+- anyhow 1.0.105
   https://github.com/dtolnay/anyhow
 - fastrand 2.5.0
   https://github.com/smol-rs/fastrand
@@ -2720,7 +2720,7 @@ MIT License
 Used by:
 - crossbeam-deque 0.8.6
   https://github.com/crossbeam-rs/crossbeam
-- crossbeam-epoch 0.9.18
+- crossbeam-epoch 0.9.21
   https://github.com/crossbeam-rs/crossbeam
 - crossbeam-utils 0.8.21
   https://github.com/crossbeam-rs/crossbeam
