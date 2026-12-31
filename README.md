@@ -1,6 +1,6 @@
 # rsimage
 
-画像と PDF を、RGBA か BGRA の画素に展開するライブラリです。画素を画像ファイルの形式に圧縮することもできます。Rust で書かれていて、C 形式の API なので、C#、C++ などから使えます。
+画像と PDF を、RGBA か BGRA の画素に展開するライブラリです。画素を画像ファイルの形式に圧縮したり、画像ファイルを別の形式に変換したりすることもできます。Rust で書かれていて、C 形式の API なので、C#、C++ などから使えます。
 
 画像・動画ビューアーの [IMV](https://github.com/radian-jp/IMV.Avalonia) のために作ったものです。
 
@@ -21,7 +21,7 @@
 | AVIF | dav1d で展開 |
 | PDF | [文書の API](#pdf-と複数ページの-tiff) だけで扱う。パスワード付きは開けない |
 
-[圧縮](#画像の圧縮)は、JPEG、PNG、WebP（可逆だけ）、TIFF、BMP に対応しています。
+[圧縮](#画像の圧縮)と[変換](#画像の変換)の出力は、JPEG、PNG、WebP（可逆だけ）、TIFF、BMP に対応しています。
 
 確認しているのは Windows だけです。
 
@@ -50,7 +50,7 @@ C 言語と C++ では、[include/rsimage.h](include/rsimage.h) を使います�
 
 ### 共通の決まり
 
-- 戻り値は `RSIDecodeResult`（圧縮する関数は `RSIEncodeResult`）です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
+- 戻り値は `RSIDecodeResult`（圧縮する関数は `RSIEncodeResult`、変換する関数は `RSIConvertResult`）です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
 - 宣言は [include/rsimage.h](include/rsimage.h) と同じものです
 - 呼び出し規約は `extern "system"` です（32 ビットの Windows では stdcall）
 - 画素は 1 画素 4 バイトで、左上から右下へ、行の間を空けずに並びます。1 行は `width × 4` バイトです。アルファは、色に掛けていない値です
@@ -266,7 +266,52 @@ if (rsimage_encode_memory(&pixels, &options, NULL, &file) == RSI_ENCODE_OK) {
 - `background` で黒を指定する場合は、`0xFF000000` にします（`0` は白になります）
 - `pixels` の `data` は、呼び出している間だけ参照します
 - 形式ごとの大きさの上限を超えた場合や、画素（1 画素 4 バイト）が 2GB 以上の場合は、`RSI_ENCODE_ALLOCATION_FAILURE` になります
-- 元の画像の Exif や ICC プロファイルは引き継ぎません。Display P3 など、sRGB 以外の画像を展開して圧縮すると、色が変わって見えることがあります
+- ICC プロファイルは付けません。Display P3 など、sRGB 以外の画像を展開して圧縮すると、色が変わって見えることがあります。画像ファイルの形式を変える場合は、[変換の API](#画像の変換) を使ってください
+
+### 画像の変換
+
+画像ファイルの展開、縮小、圧縮を一度に行います。
+
+```c
+/* 変換の結果。RSIDecodeResult と共通するエラーは、同じ値 */
+typedef enum {
+    RSI_CONVERT_OK = 0,
+    RSI_CONVERT_INVALID_INPUT = -1,         /* 引数の誤り */
+    RSI_CONVERT_HEADER_PARSE_FAILURE = -2,  /* 元のファイルの構造を読み取れない */
+    RSI_CONVERT_FRAME_DECODE_FAILURE = -3,  /* 元のファイルの画素を展開できない */
+    RSI_CONVERT_ALLOCATION_FAILURE = -4,    /* 大きさの上限を超えた、またはメモリを確保できない */
+    RSI_CONVERT_UNSUPPORTED_INPUT = -5,     /* 元のファイルが、対応していない形式 */
+    RSI_CONVERT_INTERNAL_ERROR = -6,        /* 想定外のエラー */
+    RSI_CONVERT_ENCODE_FAILURE = -8,        /* 画素を圧縮できない */
+    RSI_CONVERT_UNSUPPORTED_OUTPUT = -9     /* 変換後の形式や設定に対応していない */
+} RSIConvertResult;
+
+/* 画像ファイルを展開し、max_width × max_height に収まるように縮小して、別の形式に圧縮する */
+RSIConvertResult __stdcall rsimage_convert_memory(
+    const uint8_t *data, size_t size,
+    uint32_t max_width, uint32_t max_height, int32_t filter,  /* RSIResizeFilter */
+    const RSIEncodeOptions *options, RSIAllocateFn allocator, RSIEncodedData *output);
+```
+
+1920×1080 に収まる大きさの PNG に変換する例です。
+
+```c
+RSIEncodeOptions options = { sizeof(options), RSI_FILE_PNG };
+RSIEncodedData file;
+if (rsimage_convert_memory(data, size, 1920, 1080, RSI_LANCZOS3, &options, NULL, &file) == RSI_CONVERT_OK) {
+    /* file.data を file.size バイト保存する */
+    rsimage_free(file.data);
+}
+```
+
+- `options` の決まりは、[画像の圧縮](#画像の圧縮)と同じです
+- 拡大はしません。`max_width` と `max_height` の両方を `0` にすると、元の大きさのまま変換します。片方だけを `0` にはできません
+- 向きの情報がある画像は、画素の向きを直して保存します
+- ICC プロファイルを引き継ぎます。BMP には付けられないため、色を sRGB に変換します
+- CMYK やグレースケール用の ICC プロファイルは、画素が RGB になるため引き継ぎません。AVIF や PNG で、ICC プロファイルを使わずに番号（CICP）だけで表された色の情報も引き継ぎません
+- Exif などの、ほかの情報は引き継ぎません（撮影場所なども残りません）
+- 複数のページやフレームがある画像は、最初のものだけを変換します。1 色 16 ビットの画像は、8 ビットになります
+- PDF には対応していません。[文書の API](#pdf-と複数ページの-tiff) で展開してから、`rsimage_encode_memory` で圧縮してください
 
 ### メモリ
 

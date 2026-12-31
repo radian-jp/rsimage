@@ -157,6 +157,25 @@ RSIEncodeResult __stdcall rsimage_encode_memory(
     const RSIPixels *pixels, const RSIEncodeOptions *options,
     RSIAllocateFn allocator, RSIEncodedData *output);
 
+/* 変換の結果。RSIDecodeResult と共通するエラーは、同じ値 */
+typedef enum {
+    RSI_CONVERT_OK = 0,
+    RSI_CONVERT_INVALID_INPUT = -1,         /* 引数の誤り */
+    RSI_CONVERT_HEADER_PARSE_FAILURE = -2,  /* 元のファイルの構造を読み取れない */
+    RSI_CONVERT_FRAME_DECODE_FAILURE = -3,  /* 元のファイルの画素を展開できない */
+    RSI_CONVERT_ALLOCATION_FAILURE = -4,    /* 大きさの上限を超えた、またはメモリを確保できない */
+    RSI_CONVERT_UNSUPPORTED_INPUT = -5,     /* 元のファイルが、対応していない形式 */
+    RSI_CONVERT_INTERNAL_ERROR = -6,        /* 想定外のエラー */
+    RSI_CONVERT_ENCODE_FAILURE = -8,        /* 画素を圧縮できない */
+    RSI_CONVERT_UNSUPPORTED_OUTPUT = -9     /* 変換後の形式や設定に対応していない */
+} RSIConvertResult;
+
+/* 画像ファイルを展開し、max_width × max_height に収まるように縮小して、別の形式に圧縮する */
+RSIConvertResult __stdcall rsimage_convert_memory(
+    const uint8_t *data, size_t size,
+    uint32_t max_width, uint32_t max_height, int32_t filter,  /* RSIResizeFilter */
+    const RSIEncodeOptions *options, RSIAllocateFn allocator, RSIEncodedData *output);
+
 uint8_t *__stdcall rsimage_alloc(size_t size);
 void __stdcall rsimage_free(uint8_t *image_data);
 

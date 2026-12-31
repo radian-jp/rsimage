@@ -196,6 +196,16 @@ impl<'a> AvifFile<'a> {
         }
     }
 
+    /// ICC プロファイルを取得する。並べる形式では、並べる画像の側に付いている場合がある
+    pub(crate) fn icc_profile(&self) -> Option<&'a [u8]> {
+        let tile = self.tiles_of(self.primary).and_then(|x| self.item(*x.first()?));
+        [self.item(self.primary), tile].into_iter().flatten().flat_map(|x| &x.properties).find_map(|x| {
+            // colr には、ICC プロファイルのほかに、色の種類を番号で表したもの（nclx）もある
+            let (kind, profile) = x.body.split_at_checked(4)?;
+            (x.kind == *b"colr" && matches!(kind, b"prof" | b"rICC")).then_some(profile)
+        })
+    }
+
     /// 並べる処理と切り抜きをして展開する。向きは直さない
     pub(crate) fn decode(&self) -> Result<RgbaImage> {
         let item = self.item(self.primary).ok_or(RSIDecodeResult::HeaderParseFailure)?;

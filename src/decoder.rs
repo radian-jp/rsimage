@@ -214,15 +214,38 @@ fn open_decoder<'a>(
     image_format: ImageFormat,
     resize: Option<Resize>,
 ) -> Result<impl ImageDecoder + 'a> {
+    let decoder = limited_decoder(reader, image_format)?;
+    check_size(decoder.dimensions(), decoder.total_bytes(), resize, max_image_bytes())?;
+    Ok(decoder)
+}
+
+/// 上限を設定して image クレートのデコーダーを作る
+fn limited_decoder<'a>(reader: impl BufRead + Seek + 'a, image_format: ImageFormat) -> Result<impl ImageDecoder + 'a> {
     // image クレートの既定の上限は 512MB のため、指定し直す
     let max_bytes = max_image_bytes();
     let mut limits = Limits::default();
     limits.max_alloc = Some(max_bytes.saturating_add(MAX_WORK_BYTES));
     let mut reader = ImageReader::with_format(reader, image_format);
     reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(to_result)?;
-    check_size(decoder.dimensions(), decoder.total_bytes(), resize, max_bytes)?;
-    Ok(decoder)
+    reader.into_decoder().map_err(to_result)
+}
+
+/// RGB の画素に使える ICC プロファイルを取得する。ない場合や読めない場合は None
+pub(crate) fn icc_profile(data: &[u8]) -> Option<Vec<u8>> {
+    let profile = match guess_format(data).ok()? {
+        // image クレートは、デコーダーを作る時点で画素まで展開するため使わない
+        ImageFormat::Avif => AvifFile::parse(data)?.icc_profile()?.to_vec(),
+        // image クレートは、画素のバイト数をタグの大きさの上限にするため、小さい画像では読めない
+        ImageFormat::Tiff => {
+            let mut decoder = tiff::decoder::Decoder::new(Cursor::new(data)).ok()?;
+            decoder.get_tag_u8_vec(tiff::tags::Tag::IccProfile).ok()?
+        }
+        image_format => limited_decoder(Cursor::new(data), image_format).ok()?.icc_profile().ok()??,
+    };
+
+    // 展開すると RGB になるので、CMYK やグレースケール用のものは使えない
+    let is_rgb = profile.len() > 128 && &profile[16..20] == b"RGB " && &profile[36..40] == b"acsp";
+    is_rgb.then_some(profile)
 }
 
 /// 縮小と向きの処理をして、画素を `format` で指定した並びにする

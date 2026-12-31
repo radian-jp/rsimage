@@ -1,5 +1,6 @@
 mod rsimage_common;
 mod avif;
+mod convert;
 mod decoder;
 mod jpg_decoder;
 mod generic_decoder;
@@ -14,3 +15,4 @@ pub use jpg_decoder::*;
 pub use generic_decoder::*;
 pub use document::*;
 pub use encoder::*;
+pub use convert::*;

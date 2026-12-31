@@ -13,6 +13,8 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "dds
 libc = "0.2.186"
 # TIFF の圧縮方法を選ぶために使用（image も同じものを使う）
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
+# ICC プロファイルを付けられない形式の、色の変換に使用（image も同じものを使う）
+moxcms = "0.8.1"
 # PDF の描画に使用
 hayro = "0.10.0"
 

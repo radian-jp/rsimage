@@ -1290,6 +1290,7 @@ dependencies = [
  "hayro",
  "image",
  "libc",
+ "moxcms",
  "tiff",
  "turbojpeg",
 ]

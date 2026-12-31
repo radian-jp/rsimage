@@ -11,6 +11,7 @@ EXPORTS
     rsimage_document_decode_page
     rsimage_document_close
     rsimage_encode_memory
+    rsimage_convert_memory
     rsimage_alloc
     rsimage_free
     rsimage_set_max_image_bytes

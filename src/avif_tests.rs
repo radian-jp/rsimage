@@ -229,3 +229,29 @@ fn data_without_picture() {
         }
     }
 }
+
+/// ICC プロファイルは、表示する画像か、並べる画像のどちらかに付いている
+#[test]
+fn icc_profile() {
+    let nclx = make_box(b"colr", &[b"nclx", &[0, 1, 0, 13, 0, 6, 0x80]]);
+    let profile = make_box(b"colr", &[b"prof", b"icc data"]);
+    let file = |items: &[NewItem], references: &[(FourCC, u16, Vec<u16>)]| {
+        let data = write_avif(items, references);
+        AvifFile::parse(&data).unwrap().icc_profile().map(<[u8]>::to_vec)
+    };
+    let tile = |properties: &[&Vec<u8>]| {
+        let mut item = tiles(RED).remove(0);
+        item.properties.retain(|x| &x[4..8] != b"colr");
+        item.properties.extend(properties.iter().map(|x| x.to_vec()));
+        item
+    };
+
+    let expected = Some(b"icc data".to_vec());
+    assert_eq!(file(&[tile(&[])], &[]), None);
+    assert_eq!(file(&[tile(&[&nclx])], &[]), None);
+    assert_eq!(file(&[tile(&[&nclx, &profile])], &[]), expected);
+
+    let reference = [(*b"dimg", 1, vec![2])];
+    assert_eq!(file(&[grid_item(1, 1, 64, 64, &[profile.clone()]), tile(&[])], &reference), expected);
+    assert_eq!(file(&[grid_item(1, 1, 64, 64, &[nclx]), tile(&[&profile])], &reference), expected);
+}
