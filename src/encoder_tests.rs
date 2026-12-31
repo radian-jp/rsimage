@@ -6,6 +6,7 @@ use std::ptr::{null, null_mut};
 const JPEG: i32 = 1;
 const PNG: i32 = 2;
 const WEBP: i32 = 3;
+const AVIF: i32 = 4;
 const TIFF: i32 = 5;
 const BMP: i32 = 6;
 
@@ -156,6 +157,63 @@ fn jpeg_settings() {
     assert_eq!(open(&small), open(&fast));
 }
 
+/// 非可逆の WebP と AVIF
+#[test]
+fn lossy_formats() {
+    for (format, expected) in [(WEBP, ImageFormat::WebP), (AVIF, ImageFormat::Avif)] {
+        let with = |quality, effort| RSIEncodeOptions { quality, effort, lossless: 0, ..options(format) };
+        // WebP は色差を間引くので、色の変化がゆるやかな画像で比べる
+        let image = RgbaImage::from_fn(128, 96, |x, y| Rgba([x as u8 + 60, y as u8 + 80, 120, 255]));
+        let data = run_image(&image, &with(90, 0));
+        assert_eq!(guess_format(&data).unwrap(), expected);
+        let decoded = open(&data);
+        assert!(max_difference(&decoded, &image) < 12, "{expected:?} {}", max_difference(&decoded, &image));
+
+        // 並びと余白が違っても、同じ画像になる
+        let (bgra, stride) = padded_bgra(&image, 20);
+        let source = RSIPixels { stride, format: 1, ..pixels(&bgra, 128, 96) };
+        assert_eq!(open(&run(&source, &with(90, 0)).unwrap()), decoded);
+
+        let detailed = gradient(128, 96, false);
+        assert!(run_image(&detailed, &with(20, 0)).len() < run_image(&detailed, &with(95, 0)).len());
+        for effort in [1, 9] {
+            assert!(max_difference(&open(&run_image(&image, &with(90, effort))), &image) < 16);
+        }
+    }
+}
+
+#[test]
+fn lossy_formats_keep_alpha() {
+    // 左から順に、透明、半透明、不透明
+    let image = RgbaImage::from_fn(96, 40, |x, _| Rgba([200, 60, 60, [0, 128, 255][x as usize / 32]]));
+    for format in [WEBP, AVIF] {
+        let data = run_image(&image, &RSIEncodeOptions { lossless: 0, ..options(format) });
+        let decoded = open(&data);
+        for (x, alpha) in [(16, 0), (48, 128), (80, 255)] {
+            let [r, g, b, a] = decoded.get_pixel(x, 20).0;
+            assert!(a.abs_diff(alpha) <= 2, "{format} {x} {a}");
+            if alpha > 0 {
+                let near = r.abs_diff(200) < 8 && g.abs_diff(60) < 8 && b.abs_diff(60) < 8;
+                assert!(near, "{format} {x} {:?}", [r, g, b]);
+            }
+        }
+    }
+}
+
+/// 圧縮の単位より小さい画像や、奇数の大きさの画像
+#[test]
+fn lossy_formats_of_small_images() {
+    for format in [WEBP, AVIF] {
+        for (width, height) in [(1, 1), (3, 5), (15, 17), (1, 200)] {
+            for alpha in [255, 100] {
+                let image = RgbaImage::from_pixel(width, height, Rgba([90, 100, 110, alpha]));
+                let data = run_image(&image, &RSIEncodeOptions { lossless: 0, ..options(format) });
+                assert!(max_difference(&open(&data), &image) < 8, "{format} {width}x{height} {alpha}");
+            }
+        }
+    }
+}
+
 #[test]
 fn jpeg_background() {
     let near = |alpha, background, expected: [u8; 3]| {
@@ -224,9 +282,8 @@ fn invalid_options() {
     }
     for options in [
         options(0),
-        options(4),
         options(7),
-        RSIEncodeOptions { lossless: 0, ..options(WEBP) },
+        RSIEncodeOptions { lossless: 1, ..options(AVIF) },
         RSIEncodeOptions { lossless: 1, ..options(JPEG) },
     ] {
         assert_eq!(result(options), RSIEncodeResult::UnsupportedFormat);
@@ -239,6 +296,13 @@ fn invalid_options() {
 
 #[test]
 fn side_limits() {
+    let lossy = RSIEncodeOptions { lossless: 0, ..options(WEBP) };
+    let data = vec![255u8; 16384 * 4];
+    assert_eq!(open(&run(&pixels(&data, 16383, 1), &lossy).unwrap()).dimensions(), (16383, 1));
+    assert_eq!(run(&pixels(&data, 16384, 1), &lossy), Err(RSIEncodeResult::AllocationFailure));
+    let data = vec![255u8; 65536 * 4];
+    assert_eq!(run(&pixels(&data, 65536, 1), &options(AVIF)), Err(RSIEncodeResult::AllocationFailure));
+
     for (format, limit) in [(WEBP, 16383), (JPEG, 65500)] {
         let data = vec![255u8; (limit as usize + 1) * 4];
         assert_eq!(open(&run(&pixels(&data, limit, 1), &options(format)).unwrap()).dimensions(), (limit, 1));

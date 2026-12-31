@@ -7,6 +7,7 @@ mod generic_decoder;
 mod document;
 mod encoder;
 mod pdf;
+mod webp;
 mod tiff_pages;
 
 pub use rsimage_common::*;

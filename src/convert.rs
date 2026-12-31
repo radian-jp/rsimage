@@ -62,7 +62,7 @@ impl From<RSIEncodeResult> for RSIConvertResult {
 
 /// 画像ファイルを展開し、必要なら縮小して、別の形式に圧縮する。向きの情報がある場合は、向きを直す。
 ///
-/// ICC プロファイルは変換後のファイルに引き継ぐ。BMP には付けられないため、画素を sRGB に変換する。
+/// ICC プロファイルは変換後のファイルに引き継ぐ。BMP と AVIF には付けられないため、画素を sRGB に変換する。
 /// Exif などの、ほかの情報は引き継がない
 ///
 /// # 引数
@@ -109,7 +109,7 @@ pub extern "system" fn rsimage_convert_memory(
 fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8>, RSIConvertResult> {
     let mut image = decode(data, resize, RSIPixelFormat::RGBA)?;
     let icc = icc_profile(data);
-    if let (Format::Bmp, Some(icc)) = (&format, &icc) {
+    if let (Format::Bmp | Format::Avif { .. }, Some(icc)) = (&format, &icc) {
         // 壊れているプロファイルは、無視する
         let _ = to_srgb(&mut image, icc);
     }

@@ -112,7 +112,8 @@ typedef enum {
 
 /* 圧縮する形式 */
 typedef enum {
-    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
+    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3,
+    RSI_FILE_AVIF = 4, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
 } RSIFileFormat;
 
 /* JPEG の色差の間引き。自動の場合は、品質が 90 以上なら 4:4:4、それ以外は 4:2:0 */
@@ -139,9 +140,9 @@ typedef struct {
 typedef struct {
     uint32_t struct_size;  /* sizeof(RSIEncodeOptions) */
     int32_t format;        /* RSIFileFormat */
-    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t quality;       /* 品質。1～100。既定値は、AVIF が 75、ほかは 85 */
     int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
-    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP では 1 が必要 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP で使う */
     int32_t subsampling;   /* RSISubsampling */
     int32_t compression;   /* RSITiffCompression */
     uint32_t background;   /* 透過している画素の背景の色。0xFFRRGGBB。既定値は白 */

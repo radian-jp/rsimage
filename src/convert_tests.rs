@@ -7,6 +7,7 @@ use std::ptr::{null, null_mut};
 const JPEG: i32 = 1;
 const PNG: i32 = 2;
 const WEBP: i32 = 3;
+const AVIF: i32 = 4;
 const TIFF: i32 = 5;
 const BMP: i32 = 6;
 
@@ -67,6 +68,32 @@ fn icc_is_kept_between_all_formats() {
             assert_near(*open(&data).get_pixel(20, 10), [200, 50, 50, 255]);
         }
     }
+}
+
+#[test]
+fn icc_is_kept_in_lossy_webp() {
+    let lossy = RSIEncodeOptions { lossless: 0, ..options(WEBP) };
+    // 長さが奇数のプロファイルも、正しく書き込む
+    for length in [0, 1] {
+        let mut icc = display_p3();
+        icc.extend(vec![0; length]);
+        for alpha in [255, 100] {
+            let image = RgbaImage::from_pixel(41, 20, Rgba([200, 50, 50, alpha]));
+            let data = run(&file(&image, PNG, Some(&icc)), (0, 0), &lossy).unwrap();
+            assert_eq!(icc_profile(&data).as_ref(), Some(&icc));
+            let decoded = open(&data);
+            assert_eq!(decoded.dimensions(), (41, 20));
+            assert_near(*decoded.get_pixel(20, 10), [200, 50, 50, alpha]);
+        }
+    }
+}
+
+#[test]
+fn avif_is_converted_to_srgb() {
+    let image = RgbaImage::from_pixel(40, 20, Rgba([200, 50, 50, 255]));
+    let data = run(&file(&image, PNG, Some(&display_p3())), (0, 0), &options(AVIF)).unwrap();
+    assert_eq!(icc_profile(&data), None);
+    assert_near(*open(&data).get_pixel(20, 10), [218, 24, 40, 255]);
 }
 
 #[test]
@@ -155,6 +182,7 @@ fn output_format() {
         (JPEG, ImageFormat::Jpeg),
         (PNG, ImageFormat::Png),
         (WEBP, ImageFormat::WebP),
+        (AVIF, ImageFormat::Avif),
         (TIFF, ImageFormat::Tiff),
         (BMP, ImageFormat::Bmp),
     ] {
@@ -173,8 +201,8 @@ fn errors() {
     assert_eq!(run(b"unknown data", (0, 0), &valid), Err(UnsupportedInput));
     assert_eq!(run(b"%PDF-1.7", (0, 0), &valid), Err(UnsupportedInput));
     assert_eq!(run(&png[..60], (0, 0), &valid), Err(FrameDecodeFailure));
-    assert_eq!(run(&png, (0, 0), &options(4)), Err(UnsupportedOutput));
-    assert_eq!(run(&png, (0, 0), &RSIEncodeOptions { lossless: 0, ..options(WEBP) }), Err(UnsupportedOutput));
+    assert_eq!(run(&png, (0, 0), &options(7)), Err(UnsupportedOutput));
+    assert_eq!(run(&png, (0, 0), &RSIEncodeOptions { lossless: 1, ..options(AVIF) }), Err(UnsupportedOutput));
     assert_eq!(run(&png, (0, 0), &RSIEncodeOptions { quality: 101, ..valid }), Err(InvalidInput));
     assert_eq!(run(&png, (10, 0), &valid), Err(InvalidInput));
     assert_eq!(run(&png, (0, 10), &valid), Err(InvalidInput));

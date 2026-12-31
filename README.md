@@ -21,7 +21,7 @@
 | AVIF | dav1d で展開 |
 | PDF | [文書の API](#pdf-と複数ページの-tiff) だけで扱う。パスワード付きは開けない |
 
-[圧縮](#画像の圧縮)と[変換](#画像の変換)の出力は、JPEG、PNG、WebP（可逆だけ）、TIFF、BMP に対応しています。
+[圧縮](#画像の圧縮)と[変換](#画像の変換)の出力は、JPEG、PNG、WebP、AVIF、TIFF、BMP に対応しています。
 
 確認しているのは Windows だけです。
 
@@ -193,7 +193,8 @@ typedef enum {
 
 /* 圧縮する形式 */
 typedef enum {
-    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
+    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3,
+    RSI_FILE_AVIF = 4, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
 } RSIFileFormat;
 
 /* JPEG の色差の間引き。自動の場合は、品質が 90 以上なら 4:4:4、それ以外は 4:2:0 */
@@ -220,9 +221,9 @@ typedef struct {
 typedef struct {
     uint32_t struct_size;  /* sizeof(RSIEncodeOptions) */
     int32_t format;        /* RSIFileFormat */
-    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t quality;       /* 品質。1～100。既定値は、AVIF が 75、ほかは 85 */
     int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
-    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP では 1 が必要 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP で使う */
     int32_t subsampling;   /* RSISubsampling */
     int32_t compression;   /* RSITiffCompression */
     uint32_t background;   /* 透過している画素の背景の色。0xFFRRGGBB。既定値は白 */
@@ -256,12 +257,14 @@ if (rsimage_encode_memory(&pixels, &options, NULL, &file) == RSI_ENCODE_OK) {
 |---|---|---|---|
 | JPEG | `quality`、`effort`、`subsampling`、`background` | `background` の色と合成する | 縦横それぞれ 65500 ピクセルまで。`lossless` は指定できない |
 | PNG | `effort` | 残す | |
-| WebP | `lossless` | 残す | 可逆だけに対応。縦横それぞれ 16383 ピクセルまで |
+| WebP | `lossless`、`quality`、`effort` | 残す | 縦横それぞれ 16383 ピクセルまで。`lossless` が `1` の場合は、`quality` と `effort` は使わない |
+| AVIF | `quality`、`effort` | 残す | 縦横それぞれ 65535 ピクセルまで。`lossless` は指定できない |
 | TIFF | `compression`、`effort`（Deflate だけ） | 残す | 1 ページだけ |
 | BMP | なし | 残す | 無圧縮 |
 
 - 設定は、0 で初期化してから、必要なものだけを指定してください。その形式で使わない設定は無視しますが、範囲外の値は `RSI_ENCODE_INVALID_INPUT` になります
-- WebP で `lossless` が `0` の場合は、`RSI_ENCODE_UNSUPPORTED_FORMAT` になります
+- `quality` の値が同じでも、画質は形式によって違います
+- AVIF は、ファイルが小さくなる代わりに時間がかかります。すべての CPU を使っても、1920×1200 の画像で 1 秒近くかかることがあります。急ぐ場合は `effort` を `1` にしてください
 - 透過している画素がない場合は、アルファを付けずに保存します
 - `background` で黒を指定する場合は、`0xFF000000` にします（`0` は白になります）
 - `pixels` の `data` は、呼び出している間だけ参照します
@@ -307,7 +310,7 @@ if (rsimage_convert_memory(data, size, 1920, 1080, RSI_LANCZOS3, &options, NULL,
 - `options` の決まりは、[画像の圧縮](#画像の圧縮)と同じです
 - 拡大はしません。`max_width` と `max_height` の両方を `0` にすると、元の大きさのまま変換します。片方だけを `0` にはできません
 - 向きの情報がある画像は、画素の向きを直して保存します
-- ICC プロファイルを引き継ぎます。BMP には付けられないため、色を sRGB に変換します
+- ICC プロファイルを引き継ぎます。BMP と AVIF には付けられないため、色を sRGB に変換します
 - CMYK やグレースケール用の ICC プロファイルは、画素が RGB になるため引き継ぎません。AVIF や PNG で、ICC プロファイルを使わずに番号（CICP）だけで表された色の情報も引き継ぎません
 - Exif などの、ほかの情報は引き継ぎません（撮影場所なども残りません）
 - 複数のページやフレームがある画像は、最初のものだけを変換します。1 色 16 ビットの画像は、8 ビットになります
@@ -340,7 +343,7 @@ void __stdcall rsimage_set_max_image_bytes(uint64_t max_bytes);
 
 ## ビルド
 
-Rust（1.92 以降）、Visual Studio の「C++ によるデスクトップ開発」、CMake、NASM、pkg-config と、dav1d が必要です。
+Rust（1.92 以降）、Visual Studio の「C++ によるデスクトップ開発」、CMake、NASM、pkg-config と、dav1d が必要です。NASM のフォルダは、環境変数 `PATH` に入れてください。
 
 ```powershell
 .\build64.bat

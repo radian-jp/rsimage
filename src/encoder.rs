@@ -2,6 +2,7 @@
 
 use crate::decoder::{MAX_OUTPUT_BYTES, copy_to_memory};
 use crate::rsimage_common::*;
+use crate::webp;
 use image::codecs::bmp::BmpEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
@@ -62,16 +63,16 @@ pub struct RSIEncodeOptions {
     /// この構造体のバイト数
     pub struct_size: u32,
 
-    /// 1=JPEG、2=PNG、3=WebP、5=TIFF、6=BMP（4 は AVIF 用に空けてある）
+    /// 1=JPEG、2=PNG、3=WebP、4=AVIF、5=TIFF、6=BMP
     pub format: i32,
 
-    /// 品質（1～100）。JPEG だけで使う。既定値は 85
+    /// 品質（1～100）。JPEG、非可逆の WebP、AVIF で使う。既定値は、JPEG と WebP が 85、AVIF が 75
     pub quality: i32,
 
-    /// 圧縮にかける手間（1=速い ～ 9=小さい）。既定値は 6。JPEG、PNG、TIFF の Deflate で使う
+    /// 圧縮にかける手間（1=速い ～ 9=小さい）。既定値は 6。可逆の WebP、BMP、TIFF の Deflate 以外では使わない
     pub effort: i32,
 
-    /// 1 の場合は可逆圧縮。WebP は可逆だけに対応しているため、1 が必要
+    /// 1 の場合は可逆圧縮。WebP で使う。JPEG と AVIF では指定できない
     pub lossless: i32,
 
     /// JPEG の色差の間引き。0=自動、1=4:4:4、2=4:2:2、3=4:2:0
@@ -145,7 +146,9 @@ pub(crate) unsafe fn export<E: From<RSIEncodeResult>>(
 pub(crate) enum Format {
     Jpeg { quality: i32, subsampling: Subsamp, optimize: bool, background: [u8; 3] },
     Png(CompressionType),
+    WebP { quality: f32, method: i32 },
     WebPLossless,
+    Avif { quality: f32, speed: u8 },
     Tiff(Compression),
     Bmp,
 }
@@ -175,11 +178,13 @@ impl Format {
         {
             return Err(RSIEncodeResult::InvalidInput);
         }
-        let quality = if quality == 0 { 85 } else { quality };
+        // AVIF は、同じ値でもほかの形式より画質が高い
+        let default_quality = if options.format == 4 { 75 } else { 85 };
+        let quality = if quality == 0 { default_quality } else { quality };
         let effort = if effort == 0 { 6 } else { effort };
 
         match options.format {
-            1 if lossless == 1 => Err(RSIEncodeResult::UnsupportedFormat),
+            1 | 4 if lossless == 1 => Err(RSIEncodeResult::UnsupportedFormat),
             1 => Ok(Self::Jpeg {
                 quality,
                 subsampling: match subsampling {
@@ -200,9 +205,11 @@ impl Format {
                 1 => CompressionType::Fast,
                 level => CompressionType::Level(level as u8),
             })),
-            // 非可逆に対応したときに意味が変わらないよう、可逆の指定がない場合はエラーにする
-            3 if lossless == 0 => Err(RSIEncodeResult::UnsupportedFormat),
-            3 => Ok(Self::WebPLossless),
+            3 if lossless == 1 => Ok(Self::WebPLossless),
+            // 既定値の 6 が、libwebp の既定値（4）になるようにする
+            3 => Ok(Self::WebP { quality: quality as f32, method: [0, 1, 2, 3, 3, 4, 5, 6, 6][effort as usize - 1] }),
+            // 値が大きいほど速い。3 以下は時間がかかるだけで、ほとんど小さくならない
+            4 => Ok(Self::Avif { quality: quality as f32, speed: [10, 9, 8, 8, 7, 6, 5, 4, 3][effort as usize - 1] }),
             5 => Ok(Self::Tiff(match compression {
                 1 => Compression::Uncompressed,
                 3 => Compression::Deflate(match effort {
@@ -220,8 +227,9 @@ impl Format {
     /// 縦と横の上限
     fn max_side(&self) -> u32 {
         match self {
-            Self::Jpeg { .. } => 65500,   // libjpeg-turbo の上限
-            Self::WebPLossless => 16383,  // libwebp の上限。超えると、開けないソフトがある
+            Self::Jpeg { .. } => 65500, // libjpeg-turbo の上限
+            Self::WebP { .. } | Self::WebPLossless => 16383, // libwebp の上限。超えると、開けないソフトがある
+            Self::Avif { .. } => 65535,   // AV1 の上限
             _ => u32::MAX,
         }
     }
@@ -294,15 +302,22 @@ impl<'a> Source<'a> {
         if self.is_opaque() {
             let pixels = self.convert(|[r, g, b, _]| [r, g, b])?;
             Ok((pixels.into(), ExtendedColorType::Rgb8))
-        } else if !self.bgra && self.stride == self.width as usize * 4 {
-            Ok((self.data.into(), ExtendedColorType::Rgba8))
         } else {
-            Ok((self.convert(|x| x)?.into(), ExtendedColorType::Rgba8))
+            Ok((self.to_rgba()?, ExtendedColorType::Rgba8))
+        }
+    }
+
+    /// RGBA の、余白のない画素を作る
+    fn to_rgba(&self) -> Result<Cow<'a, [u8]>> {
+        if !self.bgra && self.stride == self.width as usize * 4 {
+            Ok(self.data.into())
+        } else {
+            Ok(self.convert(|x| x)?.into())
         }
     }
 }
 
-/// ICC プロファイルを付けて圧縮する。BMP には付けられないため、無視する
+/// ICC プロファイルを付けて圧縮する。BMP と AVIF には付けられないため、無視する
 pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Result<Vec<u8>> {
     if source.width.max(source.height) > format.max_side() {
         return Err(RSIEncodeResult::AllocationFailure);
@@ -313,6 +328,9 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
             Some(icc) => add_jpeg_icc(&data, icc),
             None => Ok(data),
         };
+    }
+    if let Format::Avif { quality, speed } = format {
+        return encode_avif(source, quality, speed);
     }
 
     let (pixels, color) = source.to_plain()?;
@@ -326,6 +344,9 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
         Format::WebPLossless => {
             write_with_icc(WebPEncoder::new_lossless(&mut output), icc, &pixels, width, height, color)
         }
+        Format::WebP { quality, method } => {
+            return webp::encode(&pixels, width, height, color == ExtendedColorType::Rgba8, quality, method, icc);
+        }
         Format::Bmp => BmpEncoder::new(&mut output).write_image(&pixels, width, height, color),
         Format::Tiff(compression) => {
             return match color {
@@ -334,7 +355,7 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
             }
             .map_err(|_| RSIEncodeResult::EncodeFailure);
         }
-        Format::Jpeg { .. } => unreachable!(),
+        Format::Jpeg { .. } | Format::Avif { .. } => unreachable!(),
     }
     .map_err(|_| RSIEncodeResult::EncodeFailure)?;
     Ok(output)
@@ -396,6 +417,27 @@ fn encode_jpeg(
         compressor.compress_to_vec(image)
     };
     compress().map_err(|_: turbojpeg::Error| RSIEncodeResult::EncodeFailure)
+}
+
+/// AVIF に圧縮する。階調の境目が目立たないように、10 ビットで圧縮する
+///
+/// 透過がない場合も RGBA で渡す（ravif がアルファを省く）。RGB 用の関数も使ったり、呼び出しを複数に分けたりすると、
+/// AV1 の処理が重複して組み込まれ、DLL が 1MB 以上大きくなる
+#[inline(never)]
+fn encode_avif(source: &Source, quality: f32, speed: u8) -> Result<Vec<u8>> {
+    use ravif::{BitDepth, Encoder, Img, RGBA8};
+
+    let pixels = source.to_rgba()?;
+    // RGBA8 は、u8 が 4 つ並ぶだけの構造体
+    let pixels = unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<RGBA8>(), pixels.len() / 4) };
+    Encoder::new()
+        .with_quality(quality)
+        .with_alpha_quality(quality)
+        .with_speed(speed)
+        .with_bit_depth(BitDepth::Ten)
+        .encode_rgba(Img::new(pixels, source.width as usize, source.height as usize))
+        .map(|x| x.avif_file)
+        .map_err(|_| RSIEncodeResult::EncodeFailure)
 }
 
 /// JPEG に ICC プロファイルを付ける。1 つの区画に入る大きさに限りがあるため、分けて書き込む
