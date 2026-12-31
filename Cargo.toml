@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 turbojpeg = "1.4.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "dds", "png", "gif", "jpeg", "tiff", "webp", "rayon", "avif-native"] }
 libc = "0.2.186"
+# TIFF の圧縮方法を選ぶために使用（image も同じものを使う）
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 # PDF の描画に使用
 hayro = "0.10.0"
 

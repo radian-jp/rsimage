@@ -100,6 +100,63 @@ RSIDecodeResult __stdcall rsimage_document_decode_page(
 
 void __stdcall rsimage_document_close(RSIDocument *document);
 
+/* 圧縮の結果。RSIDecodeResult と共通するエラーは、同じ値 */
+typedef enum {
+    RSI_ENCODE_OK = 0,
+    RSI_ENCODE_INVALID_INPUT = -1,        /* 引数の誤り */
+    RSI_ENCODE_FAILURE = -3,              /* 画素を圧縮できない */
+    RSI_ENCODE_ALLOCATION_FAILURE = -4,   /* 大きさの上限を超えた、またはメモリを確保できない */
+    RSI_ENCODE_UNSUPPORTED_FORMAT = -5,   /* 対応していない形式や設定 */
+    RSI_ENCODE_INTERNAL_ERROR = -6        /* 想定外のエラー */
+} RSIEncodeResult;
+
+/* 圧縮する形式 */
+typedef enum {
+    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
+} RSIFileFormat;
+
+/* JPEG の色差の間引き。自動の場合は、品質が 90 以上なら 4:4:4、それ以外は 4:2:0 */
+typedef enum {
+    RSI_SUBSAMPLING_AUTO = 0, RSI_SUBSAMPLING_444 = 1, RSI_SUBSAMPLING_422 = 2, RSI_SUBSAMPLING_420 = 3
+} RSISubsampling;
+
+/* TIFF の圧縮方法。自動の場合は LZW */
+typedef enum {
+    RSI_TIFF_AUTO = 0, RSI_TIFF_NONE = 1, RSI_TIFF_LZW = 2, RSI_TIFF_DEFLATE = 3
+} RSITiffCompression;
+
+/* 圧縮する画素 */
+typedef struct {
+    const uint8_t *data;
+    size_t size;           /* data のバイト数 */
+    uint32_t width;
+    uint32_t height;
+    size_t stride;         /* 1 行のバイト数。0 の場合は width × 4 */
+    int32_t format;        /* RSIPixelFormat */
+} RSIPixels;
+
+/* 圧縮の設定。struct_size と format 以外は、0 の場合に既定値を使う */
+typedef struct {
+    uint32_t struct_size;  /* sizeof(RSIEncodeOptions) */
+    int32_t format;        /* RSIFileFormat */
+    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP では 1 が必要 */
+    int32_t subsampling;   /* RSISubsampling */
+    int32_t compression;   /* RSITiffCompression */
+    uint32_t background;   /* 透過している画素の背景の色。0xFFRRGGBB。既定値は白 */
+} RSIEncodeOptions;
+
+typedef struct {
+    uint8_t *data;         /* 画像ファイルの内容。失敗した場合は NULL */
+    size_t size;
+} RSIEncodedData;
+
+/* 画素を圧縮して、画像ファイルの内容を作る */
+RSIEncodeResult __stdcall rsimage_encode_memory(
+    const RSIPixels *pixels, const RSIEncodeOptions *options,
+    RSIAllocateFn allocator, RSIEncodedData *output);
+
 uint8_t *__stdcall rsimage_alloc(size_t size);
 void __stdcall rsimage_free(uint8_t *image_data);
 

@@ -1,10 +1,10 @@
 # rsimage
 
-画像と PDF を、RGBA か BGRA の画素に展開するライブラリです。Rust で書かれていて、C 形式の API なので、C#、C++ などから使えます。
+画像と PDF を、RGBA か BGRA の画素に展開するライブラリです。画素を画像ファイルの形式に圧縮することもできます。Rust で書かれていて、C 形式の API なので、C#、C++ などから使えます。
 
 画像・動画ビューアーの [IMV](https://github.com/radian-jp/IMV.Avalonia) のために作ったものです。
 
-- **メモリ上のデータだけを扱う**: ファイルを開く API はありません。読み込みは呼び出す側で行います（例外は、[PDF のフォント](#フォント)だけです）
+- **メモリ上のデータだけを扱う**: ファイルを開いたり保存したりする API はありません。読み書きは呼び出す側で行います（例外は、[PDF のフォント](#フォント)だけです）
 - **形式は自動で判別**: 拡張子は使いません
 - **向きを直して出力**: Exif などの向きの情報がある画像は、正しい向きにします
 - **縮小しながら展開**: サムネイルを速く作れます。JPEG は、展開する時点で小さくします
@@ -20,6 +20,8 @@
 | TIFF | 複数のページは、[文書の API](#pdf-と複数ページの-tiff) で展開。BigTIFF にも対応 |
 | AVIF | dav1d で展開 |
 | PDF | [文書の API](#pdf-と複数ページの-tiff) だけで扱う。パスワード付きは開けない |
+
+[圧縮](#画像の圧縮)は、JPEG、PNG、WebP（可逆だけ）、TIFF、BMP に対応しています。
 
 確認しているのは Windows だけです。
 
@@ -48,7 +50,7 @@ C 言語と C++ では、[include/rsimage.h](include/rsimage.h) を使います�
 
 ### 共通の決まり
 
-- 戻り値は `RSIDecodeResult` です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
+- 戻り値は `RSIDecodeResult`（圧縮する関数は `RSIEncodeResult`）です。`0`（`Ok`）以外は失敗で、出力の内容は使えません
 - 宣言は [include/rsimage.h](include/rsimage.h) と同じものです
 - 呼び出し規約は `extern "system"` です（32 ビットの Windows では stdcall）
 - 画素は 1 画素 4 バイトで、左上から右下へ、行の間を空けずに並びます。1 行は `width × 4` バイトです。アルファは、色に掛けていない値です
@@ -174,6 +176,98 @@ void __stdcall rsimage_document_close(RSIDocument *document);
 
 PDF に埋め込まれていない日本語、中国語、韓国語のフォントは、Windows の `Fonts` フォルダのもので代用します。見つからない場合は、内蔵の欧文フォントを使うため、文字が正しく表示されません。
 
+### 画像の圧縮
+
+画素を圧縮して、画像ファイルの内容をメモリに出力します。
+
+```c
+/* 圧縮の結果。RSIDecodeResult と共通するエラーは、同じ値 */
+typedef enum {
+    RSI_ENCODE_OK = 0,
+    RSI_ENCODE_INVALID_INPUT = -1,        /* 引数の誤り */
+    RSI_ENCODE_FAILURE = -3,              /* 画素を圧縮できない */
+    RSI_ENCODE_ALLOCATION_FAILURE = -4,   /* 大きさの上限を超えた、またはメモリを確保できない */
+    RSI_ENCODE_UNSUPPORTED_FORMAT = -5,   /* 対応していない形式や設定 */
+    RSI_ENCODE_INTERNAL_ERROR = -6        /* 想定外のエラー */
+} RSIEncodeResult;
+
+/* 圧縮する形式 */
+typedef enum {
+    RSI_FILE_JPEG = 1, RSI_FILE_PNG = 2, RSI_FILE_WEBP = 3, RSI_FILE_TIFF = 5, RSI_FILE_BMP = 6
+} RSIFileFormat;
+
+/* JPEG の色差の間引き。自動の場合は、品質が 90 以上なら 4:4:4、それ以外は 4:2:0 */
+typedef enum {
+    RSI_SUBSAMPLING_AUTO = 0, RSI_SUBSAMPLING_444 = 1, RSI_SUBSAMPLING_422 = 2, RSI_SUBSAMPLING_420 = 3
+} RSISubsampling;
+
+/* TIFF の圧縮方法。自動の場合は LZW */
+typedef enum {
+    RSI_TIFF_AUTO = 0, RSI_TIFF_NONE = 1, RSI_TIFF_LZW = 2, RSI_TIFF_DEFLATE = 3
+} RSITiffCompression;
+
+/* 圧縮する画素 */
+typedef struct {
+    const uint8_t *data;
+    size_t size;           /* data のバイト数 */
+    uint32_t width;
+    uint32_t height;
+    size_t stride;         /* 1 行のバイト数。0 の場合は width × 4 */
+    int32_t format;        /* RSIPixelFormat */
+} RSIPixels;
+
+/* 圧縮の設定。struct_size と format 以外は、0 の場合に既定値を使う */
+typedef struct {
+    uint32_t struct_size;  /* sizeof(RSIEncodeOptions) */
+    int32_t format;        /* RSIFileFormat */
+    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮。WebP では 1 が必要 */
+    int32_t subsampling;   /* RSISubsampling */
+    int32_t compression;   /* RSITiffCompression */
+    uint32_t background;   /* 透過している画素の背景の色。0xFFRRGGBB。既定値は白 */
+} RSIEncodeOptions;
+
+typedef struct {
+    uint8_t *data;         /* 画像ファイルの内容。失敗した場合は NULL */
+    size_t size;
+} RSIEncodedData;
+
+RSIEncodeResult __stdcall rsimage_encode_memory(
+    const RSIPixels *pixels, const RSIEncodeOptions *options,
+    RSIAllocateFn allocator, RSIEncodedData *output);
+```
+
+展開した画像を、品質 90 の JPEG にする例です。
+
+```c
+RSIPixels pixels = { image.image_data, image.size, image.width, image.height, 0, RSI_RGBA };
+RSIEncodeOptions options = { sizeof(options), RSI_FILE_JPEG };
+options.quality = 90;
+
+RSIEncodedData file;
+if (rsimage_encode_memory(&pixels, &options, NULL, &file) == RSI_ENCODE_OK) {
+    /* file.data を file.size バイト保存する */
+    rsimage_free(file.data);
+}
+```
+
+| 形式 | 使う設定 | 透過 | 補足 |
+|---|---|---|---|
+| JPEG | `quality`、`effort`、`subsampling`、`background` | `background` の色と合成する | 縦横それぞれ 65500 ピクセルまで。`lossless` は指定できない |
+| PNG | `effort` | 残す | |
+| WebP | `lossless` | 残す | 可逆だけに対応。縦横それぞれ 16383 ピクセルまで |
+| TIFF | `compression`、`effort`（Deflate だけ） | 残す | 1 ページだけ |
+| BMP | なし | 残す | 無圧縮 |
+
+- 設定は、0 で初期化してから、必要なものだけを指定してください。その形式で使わない設定は無視しますが、範囲外の値は `RSI_ENCODE_INVALID_INPUT` になります
+- WebP で `lossless` が `0` の場合は、`RSI_ENCODE_UNSUPPORTED_FORMAT` になります
+- 透過している画素がない場合は、アルファを付けずに保存します
+- `background` で黒を指定する場合は、`0xFF000000` にします（`0` は白になります）
+- `pixels` の `data` は、呼び出している間だけ参照します
+- 形式ごとの大きさの上限を超えた場合や、画素（1 画素 4 バイト）が 2GB 以上の場合は、`RSI_ENCODE_ALLOCATION_FAILURE` になります
+- 元の画像の Exif や ICC プロファイルは引き継ぎません。Display P3 など、sRGB 以外の画像を展開して圧縮すると、色が変わって見えることがあります
+
 ### メモリ
 
 ```c
@@ -181,7 +275,7 @@ uint8_t *__stdcall rsimage_alloc(size_t size);
 void __stdcall rsimage_free(uint8_t *image_data);
 ```
 
-| 展開のしかた | 画素の解放 |
+| 出力のしかた | 画素や、圧縮したデータの解放 |
 |---|---|
 | `allocator` が `NULL` | `rsimage_free` で解放する。C 言語の `free` などは使えない |
 | `allocator` を指定 | 指定した確保関数に合う方法で、呼び出す側が解放する |

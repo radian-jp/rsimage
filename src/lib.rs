@@ -4,6 +4,7 @@ mod decoder;
 mod jpg_decoder;
 mod generic_decoder;
 mod document;
+mod encoder;
 mod pdf;
 mod tiff_pages;
 
@@ -12,3 +13,4 @@ pub use decoder::rsimage_set_max_image_bytes;
 pub use jpg_decoder::*;
 pub use generic_decoder::*;
 pub use document::*;
+pub use encoder::*;

@@ -1,0 +1,374 @@
+//! 画素を画像ファイルの形式に圧縮する処理
+
+use crate::decoder::{MAX_OUTPUT_BYTES, copy_to_memory};
+use crate::rsimage_common::*;
+use image::codecs::bmp::BmpEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::codecs::webp::WebPEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use std::borrow::Cow;
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use tiff::encoder::colortype::{ColorType, RGB8, RGBA8};
+use tiff::encoder::compression::DeflateLevel;
+use tiff::encoder::{Compression, Predictor, TiffEncoder};
+use tiff::tags::Tag;
+use turbojpeg::{Compressor, Subsamp};
+
+/// 圧縮の結果。`RSIDecodeResult` と共通するエラーは、同じ値にする
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RSIEncodeResult {
+    Ok = 0,
+    /// 引数の誤り
+    InvalidInput = -1,
+    /// 画素を圧縮できない
+    EncodeFailure = -3,
+    /// 大きさの上限を超えた、またはメモリを確保できない
+    AllocationFailure = -4,
+    /// 対応していない形式や設定
+    UnsupportedFormat = -5,
+    /// 想定外のエラー
+    InternalError = -6,
+}
+
+type Result<T> = std::result::Result<T, RSIEncodeResult>;
+
+/// 圧縮する画素（1 画素 4 バイト、アルファは色に掛けていない値）。呼び出し中だけ参照する
+///
+/// 整数の項目は、範囲外の値を受け取っても安全なように、列挙型にせず値を調べてから使う
+#[repr(C)]
+pub struct RSIPixels {
+    pub data: *const u8,
+
+    /// `data` のバイト数
+    pub size: usize,
+    pub width: u32,
+    pub height: u32,
+
+    /// 1 行のバイト数。0 の場合は `width` × 4
+    pub stride: usize,
+
+    /// `RSIPixelFormat` の値
+    pub format: i32,
+}
+
+/// 圧縮の設定。`struct_size` と `format` 以外は、0 の場合に既定値を使う
+///
+/// 項目を増やす場合は末尾に追加し、`struct_size` が小さい呼び出し元でも動くようにする
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RSIEncodeOptions {
+    /// この構造体のバイト数
+    pub struct_size: u32,
+
+    /// 1=JPEG、2=PNG、3=WebP、5=TIFF、6=BMP（4 は AVIF 用に空けてある）
+    pub format: i32,
+
+    /// 品質（1～100）。JPEG だけで使う。既定値は 85
+    pub quality: i32,
+
+    /// 圧縮にかける手間（1=速い ～ 9=小さい）。既定値は 6。JPEG、PNG、TIFF の Deflate で使う
+    pub effort: i32,
+
+    /// 1 の場合は可逆圧縮。WebP は可逆だけに対応しているため、1 が必要
+    pub lossless: i32,
+
+    /// JPEG の色差の間引き。0=自動、1=4:4:4、2=4:2:2、3=4:2:0
+    pub subsampling: i32,
+
+    /// TIFF の圧縮方法。0=自動（LZW）、1=なし、2=LZW、3=Deflate
+    pub compression: i32,
+
+    /// JPEG で、透過している画素の背景にする色（0xAARRGGBB。AA は使わない）。0 の場合は白
+    pub background: u32,
+}
+
+/// 圧縮したデータ
+#[repr(C)]
+pub struct RSIEncodedData {
+    pub data: *mut u8,
+    pub size: usize,
+}
+
+/// 画素を圧縮して、画像ファイルの内容をメモリに出力する
+///
+/// # 引数
+/// - `pixels`: 圧縮する画素
+/// - `options`: 圧縮の設定
+/// - `allocator`: メモリの確保関数（null の場合は `rsimage_alloc` で確保する）
+/// - `output`: 結果を格納するポインタ。失敗した場合は、`data` が null になる
+#[unsafe(no_mangle)]
+pub extern "system" fn rsimage_encode_memory(
+    pixels: *const RSIPixels,
+    options: *const RSIEncodeOptions,
+    allocator: Option<RSIAllocateFn>,
+    output: *mut RSIEncodedData,
+) -> RSIEncodeResult {
+    if output.is_null() {
+        return RSIEncodeResult::InvalidInput;
+    }
+    unsafe { output.write(RSIEncodedData { data: std::ptr::null_mut(), size: 0 }) };
+    if pixels.is_null() || options.is_null() {
+        return RSIEncodeResult::InvalidInput;
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // 小さい構造体の範囲外を読まないように、先に大きさだけを調べる
+        let struct_size = unsafe { (&raw const (*options).struct_size).read() };
+        if (struct_size as usize) < size_of::<RSIEncodeOptions>() {
+            return Err(RSIEncodeResult::InvalidInput);
+        }
+        let format = Format::new(unsafe { &*options })?;
+        let source = unsafe { Source::new(&*pixels)? };
+        let data = encode(&source, format)?;
+        let buffer = unsafe { copy_to_memory(&data, allocator) }.ok_or(RSIEncodeResult::AllocationFailure)?;
+        unsafe { output.write(RSIEncodedData { data: buffer, size: data.len() }) };
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => RSIEncodeResult::Ok,
+        Ok(Err(error)) => error,
+        Err(_) => RSIEncodeResult::InternalError,
+    }
+}
+
+/// 値を調べ終えた、形式と圧縮の設定
+enum Format {
+    Jpeg { quality: i32, subsampling: Subsamp, optimize: bool, background: [u8; 3] },
+    Png(CompressionType),
+    WebPLossless,
+    Tiff(Compression),
+    Bmp,
+}
+
+impl Format {
+    fn new(options: &RSIEncodeOptions) -> Result<Self> {
+        let RSIEncodeOptions { quality, effort, lossless, subsampling, compression, background, .. } = *options;
+        if !(0..=100).contains(&quality)
+            || !(0..=9).contains(&effort)
+            || !(0..=1).contains(&lossless)
+            || !(0..=3).contains(&subsampling)
+            || !(0..=3).contains(&compression)
+        {
+            return Err(RSIEncodeResult::InvalidInput);
+        }
+        let quality = if quality == 0 { 85 } else { quality };
+        let effort = if effort == 0 { 6 } else { effort };
+
+        match options.format {
+            1 if lossless == 1 => Err(RSIEncodeResult::UnsupportedFormat),
+            1 => Ok(Self::Jpeg {
+                quality,
+                subsampling: match subsampling {
+                    1 => Subsamp::None,
+                    2 => Subsamp::Sub2x1,
+                    3 => Subsamp::Sub2x2,
+                    // 高い品質を指定した場合は、色のにじみも避ける
+                    _ if quality >= 90 => Subsamp::None,
+                    _ => Subsamp::Sub2x2,
+                },
+                optimize: effort >= 4,
+                background: match background {
+                    0 => [255; 3],
+                    color => [(color >> 16) as u8, (color >> 8) as u8, color as u8],
+                },
+            }),
+            2 => Ok(Self::Png(match effort {
+                1 => CompressionType::Fast,
+                level => CompressionType::Level(level as u8),
+            })),
+            // 非可逆に対応したときに意味が変わらないよう、可逆の指定がない場合はエラーにする
+            3 if lossless == 0 => Err(RSIEncodeResult::UnsupportedFormat),
+            3 => Ok(Self::WebPLossless),
+            5 => Ok(Self::Tiff(match compression {
+                1 => Compression::Uncompressed,
+                3 => Compression::Deflate(match effort {
+                    1..=3 => DeflateLevel::Fast,
+                    4..=6 => DeflateLevel::Balanced,
+                    _ => DeflateLevel::Best,
+                }),
+                _ => Compression::Lzw,
+            })),
+            6 => Ok(Self::Bmp),
+            _ => Err(RSIEncodeResult::UnsupportedFormat),
+        }
+    }
+
+    /// 縦と横の上限
+    fn max_side(&self) -> u32 {
+        match self {
+            Self::Jpeg { .. } => 65500,   // libjpeg-turbo の上限
+            Self::WebPLossless => 16383,  // libwebp の上限。超えると、開けないソフトがある
+            _ => u32::MAX,
+        }
+    }
+}
+
+/// 値を調べ終えた、圧縮する画素
+struct Source<'a> {
+    /// 最後の行は、`stride` に満たない場合がある
+    data: &'a [u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    bgra: bool,
+}
+
+impl<'a> Source<'a> {
+    /// # Safety
+    /// `pixels.data` は `pixels.size` バイト読み取り可能であること
+    unsafe fn new(pixels: &RSIPixels) -> Result<Self> {
+        let RSIPixels { data, size, width, height, stride, format } = *pixels;
+        if data.is_null() || width == 0 || height == 0 || !(0..=1).contains(&format) {
+            return Err(RSIEncodeResult::InvalidInput);
+        }
+        if (width as u64 * height as u64).saturating_mul(4) > MAX_OUTPUT_BYTES {
+            return Err(RSIEncodeResult::AllocationFailure);
+        }
+
+        let row = width as usize * 4;
+        let stride = if stride == 0 { row } else { stride };
+        let required = stride.checked_mul(height as usize - 1).and_then(|x| x.checked_add(row));
+        match required {
+            Some(required) if stride >= row && required <= size && required <= isize::MAX as usize => {
+                let data = unsafe { std::slice::from_raw_parts(data, required) };
+                Ok(Self { data, width, height, stride, bgra: format == RSIPixelFormat::BGRA as i32 })
+            }
+            _ => Err(RSIEncodeResult::InvalidInput),
+        }
+    }
+
+    /// 行の間の余白を除いて、画素を順に返す
+    fn pixels(&self) -> impl Iterator<Item = &'a [u8; 4]> {
+        let row = self.width as usize * 4;
+        self.data.chunks(self.stride).flat_map(move |x| x[..row].as_chunks::<4>().0)
+    }
+
+    fn is_opaque(&self) -> bool {
+        self.pixels().all(|x| x[3] == 255)
+    }
+
+    /// RGB か RGBA（`N` = 3 か 4）の画素を作る。`convert` には、RGBA の順に直した画素を渡す
+    fn convert<const N: usize>(&self, convert: impl Fn([u8; 4]) -> [u8; N]) -> Result<Vec<u8>> {
+        let size = self.width as usize * self.height as usize * N;
+        let mut output = vec![];
+        output.try_reserve_exact(size).map_err(|_| RSIEncodeResult::AllocationFailure)?;
+        for &[a, b, c, alpha] in self.pixels() {
+            output.extend(convert(if self.bgra { [c, b, a, alpha] } else { [a, b, c, alpha] }));
+        }
+        Ok(output)
+    }
+
+    /// 透過がない場合は RGB、ある場合は RGBA の、余白のない画素を作る
+    fn to_plain(&self) -> Result<(Cow<'a, [u8]>, ExtendedColorType)> {
+        if self.is_opaque() {
+            let pixels = self.convert(|[r, g, b, _]| [r, g, b])?;
+            Ok((pixels.into(), ExtendedColorType::Rgb8))
+        } else if !self.bgra && self.stride == self.width as usize * 4 {
+            Ok((self.data.into(), ExtendedColorType::Rgba8))
+        } else {
+            Ok((self.convert(|x| x)?.into(), ExtendedColorType::Rgba8))
+        }
+    }
+}
+
+fn encode(source: &Source, format: Format) -> Result<Vec<u8>> {
+    if source.width.max(source.height) > format.max_side() {
+        return Err(RSIEncodeResult::AllocationFailure);
+    }
+    if let Format::Jpeg { quality, subsampling, optimize, background } = format {
+        return encode_jpeg(source, quality, subsampling, optimize, background);
+    }
+
+    let (pixels, color) = source.to_plain()?;
+    let (width, height) = (source.width, source.height);
+    let mut output = vec![];
+    match format {
+        Format::Png(compression) => PngEncoder::new_with_quality(&mut output, compression, FilterType::Adaptive)
+            .write_image(&pixels, width, height, color),
+        Format::WebPLossless => WebPEncoder::new_lossless(&mut output).write_image(&pixels, width, height, color),
+        Format::Bmp => BmpEncoder::new(&mut output).write_image(&pixels, width, height, color),
+        Format::Tiff(compression) => {
+            return match color {
+                ExtendedColorType::Rgb8 => encode_tiff::<RGB8>(&pixels, width, height, compression, false),
+                _ => encode_tiff::<RGBA8>(&pixels, width, height, compression, true),
+            }
+            .map_err(|_| RSIEncodeResult::EncodeFailure);
+        }
+        Format::Jpeg { .. } => unreachable!(),
+    }
+    .map_err(|_| RSIEncodeResult::EncodeFailure)?;
+    Ok(output)
+}
+
+fn encode_jpeg(
+    source: &Source,
+    quality: i32,
+    subsampling: Subsamp,
+    optimize: bool,
+    background: [u8; 3],
+) -> Result<Vec<u8>> {
+    // 透過がない場合は、元の画素をそのまま渡す
+    let (width, height) = (source.width as usize, source.height as usize);
+    let blended;
+    let image = if source.is_opaque() {
+        turbojpeg::Image {
+            pixels: source.data,
+            width,
+            pitch: source.stride,
+            height,
+            format: if source.bgra { turbojpeg::PixelFormat::BGRA } else { turbojpeg::PixelFormat::RGBA },
+        }
+    } else {
+        blended = source.convert(|[r, g, b, alpha]| {
+            let blend = |color: u8, back: u8| {
+                ((color as u32 * alpha as u32 + back as u32 * (255 - alpha as u32) + 127) / 255) as u8
+            };
+            [blend(r, background[0]), blend(g, background[1]), blend(b, background[2])]
+        })?;
+        turbojpeg::Image {
+            pixels: blended.as_slice(),
+            width,
+            pitch: width * 3,
+            height,
+            format: turbojpeg::PixelFormat::RGB,
+        }
+    };
+
+    let compress = || {
+        let mut compressor = Compressor::new()?;
+        compressor.set_quality(quality)?;
+        compressor.set_subsamp(subsampling)?;
+        compressor.set_optimize(optimize)?;
+        compressor.compress_to_vec(image)
+    };
+    compress().map_err(|_: turbojpeg::Error| RSIEncodeResult::EncodeFailure)
+}
+
+/// image クレートは TIFF の圧縮方法を選べないため、tiff クレートを直接使う
+fn encode_tiff<C: ColorType<Inner = u8>>(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    compression: Compression,
+    alpha: bool,
+) -> tiff::TiffResult<Vec<u8>> {
+    let predictor = match compression {
+        Compression::Uncompressed => Predictor::None,
+        _ => Predictor::Horizontal,
+    };
+    let mut output = Cursor::new(vec![]);
+    let mut encoder = TiffEncoder::new(&mut output)?.with_compression(compression).with_predictor(predictor);
+    let mut image = encoder.new_image::<C>(width, height)?;
+    if alpha {
+        // 4 つ目の値が、色に掛けていないアルファであることを示す
+        image.encoder().write_tag(Tag::ExtraSamples, &[2u16][..])?;
+    }
+    image.write_data(pixels)?;
+    Ok(output.into_inner())
+}
+
+#[cfg(test)]
+#[path = "encoder_tests.rs"]
+mod tests;

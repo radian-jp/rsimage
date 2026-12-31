@@ -17,7 +17,7 @@ const DEFAULT_MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
 static MAX_IMAGE_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_MAX_IMAGE_BYTES);
 
 /// 出力する画像（1 画素 4 バイト）の最大サイズ。グレースケールなどは、展開した後の変換で大きくなる
-const MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;
+pub(crate) const MAX_OUTPUT_BYTES: u64 = i32::MAX as u64;
 
 /// `image` クレートが、展開した画像とは別に使う作業用メモリの上限
 const MAX_WORK_BYTES: u64 = 256 * 1024 * 1024;
@@ -110,17 +110,8 @@ pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output
     unsafe {
         match destination {
             Output::Memory(allocator) => {
-                let buffer = match allocator {
-                    Some(allocate) => allocate(size),
-                    None => rsimage_alloc(size),
-                };
-                if buffer.is_null() {
-                    return Err(RSIDecodeResult::AllocationFailure);
-                }
-
                 // image_object_handle はコールバックを使う場合だけ設定する
-                std::ptr::copy_nonoverlapping(pixels.as_ptr(), buffer, size);
-                (*output).image_data = buffer;
+                (*output).image_data = copy_to_memory(pixels, allocator).ok_or(RSIDecodeResult::AllocationFailure)?;
             }
             Output::Callback(callback, user_data) => {
                 let Some(allocate) = callback else {
@@ -147,6 +138,22 @@ pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output
         (*output).size = size;
     }
     Ok(())
+}
+
+/// 確保関数（None の場合は `rsimage_alloc`）で確保したメモリに、データをコピーする。確保できない場合は None を返す
+///
+/// # Safety
+/// `allocator` は、指定した大きさを書き込めるメモリか null を返すこと
+pub(crate) unsafe fn copy_to_memory(data: &[u8], allocator: Option<RSIAllocateFn>) -> Option<*mut u8> {
+    let buffer = match allocator {
+        Some(allocate) => allocate(data.len()),
+        None => rsimage_alloc(data.len()),
+    };
+    if buffer.is_null() {
+        return None;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), buffer, data.len()) };
+    Some(buffer)
 }
 
 /// 形式を判別する。image クレートが判別しない BigTIFF にも対応する
