@@ -40,8 +40,6 @@ fn max_image_bytes() -> u64 {
     MAX_IMAGE_BYTES.load(Ordering::Relaxed)
 }
 
-pub(crate) type Result<T> = std::result::Result<T, RSIDecodeResult>;
-
 /// 縮小の指定。縦横比を維持して `width` × `height` に収める
 #[derive(Clone, Copy)]
 pub(crate) struct Resize {
@@ -87,9 +85,9 @@ pub(crate) unsafe fn export(
     destination: Output,
     output: *mut RSIDecodedImage,
     decode: impl FnOnce(&[u8]) -> Result<RgbaImage>,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if data.is_null() || size == 0 || output.is_null() {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -98,9 +96,9 @@ pub(crate) unsafe fn export(
         unsafe { write_output(&image, destination, output) }
     }));
     match result {
-        Ok(Ok(())) => RSIDecodeResult::Ok,
+        Ok(Ok(())) => RSIResult::Ok,
         Ok(Err(error)) => error,
-        Err(_) => RSIDecodeResult::InternalError,
+        Err(_) => RSIResult::InternalError,
     }
 }
 
@@ -113,11 +111,11 @@ pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output
         match destination {
             Output::Memory(allocator) => {
                 // image_object_handle はコールバックを使う場合だけ設定する
-                (*output).image_data = copy_to_memory(pixels, allocator).ok_or(RSIDecodeResult::AllocationFailure)?;
+                (*output).image_data = copy_to_memory(pixels, allocator).ok_or(RSIResult::AllocationFailure)?;
             }
             Output::Callback(callback, user_data) => {
                 let Some(allocate) = callback else {
-                    return Err(RSIDecodeResult::InvalidInput);
+                    return Err(RSIResult::InvalidInput);
                 };
                 let mut buffer = RSIExternalBuffer {
                     data: std::ptr::null_mut(),
@@ -125,8 +123,8 @@ pub(crate) unsafe fn write_output(image: &RgbaImage, destination: Output, output
                     image_object_handle: std::ptr::null_mut(),
                 };
                 let result = allocate(width, height, size, user_data, &mut buffer);
-                if result != RSIDecodeResult::Ok || buffer.data.is_null() || buffer.capacity < size {
-                    return Err(RSIDecodeResult::AllocationFailure);
+                if result != RSIResult::Ok || buffer.data.is_null() || buffer.capacity < size {
+                    return Err(RSIResult::AllocationFailure);
                 }
 
                 // Rust が確保したメモリではないので、image_data は null にする
@@ -164,7 +162,7 @@ pub(crate) fn guess_format(data: &[u8]) -> Result<ImageFormat> {
         return Ok(ImageFormat::Tiff);
     }
     match image::guess_format(data).map_err(to_result)? {
-        ImageFormat::Avif if cfg!(not(feature = "avif-decode")) => Err(RSIDecodeResult::UnsupportedFormat),
+        ImageFormat::Avif if cfg!(not(feature = "avif-decode")) => Err(RSIResult::UnsupportedFormat),
         image_format => Ok(image_format),
     }
 }
@@ -183,7 +181,7 @@ pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat
 
     #[cfg(feature = "avif-decode")]
     if image_format == ImageFormat::Avif {
-        let file = AvifFile::parse(data).ok_or(RSIDecodeResult::HeaderParseFailure)?;
+        let file = AvifFile::parse(data).ok_or(RSIResult::HeaderParseFailure)?;
         // 小さい画像を並べた AVIF と、切り抜きのある AVIF は、image クレートで展開できない
         if file.needs_decode() {
             let image = DynamicImage::ImageRgba8(file.decode()?);
@@ -286,7 +284,7 @@ fn check_size((width, height): (u32, u32), decoded_bytes: u64, resize: Option<Re
     let (width, height) = resize.map_or((width, height), |x| x.target_size(width, height));
     let output_bytes = (width as u64 * height as u64).saturating_mul(4);
     if decoded_bytes > max_bytes || output_bytes > MAX_OUTPUT_BYTES {
-        return Err(RSIDecodeResult::AllocationFailure);
+        return Err(RSIResult::AllocationFailure);
     }
     Ok(())
 }
@@ -300,10 +298,10 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
 /// JPEG を turbojpeg で展開する。縮小する場合は、必要な大きさまで縮小しながら展開する
 #[cfg(feature = "turbojpeg")]
 pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
-    let mut decompressor = Decompressor::new().map_err(|_| RSIDecodeResult::InternalError)?;
+    let mut decompressor = Decompressor::new().map_err(|_| RSIResult::InternalError)?;
     let header = decompressor
         .read_header(data)
-        .map_err(|_| RSIDecodeResult::HeaderParseFailure)?;
+        .map_err(|_| RSIResult::HeaderParseFailure)?;
     let size = (header.width as u32, header.height as u32);
     let orientation = jpeg_orientation(data);
 
@@ -315,7 +313,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
         factor = scaling_factor(header.width, header.height, width as usize, height as usize);
         decompressor
             .set_scaling_factor(factor)
-            .map_err(|_| RSIDecodeResult::InternalError)?;
+            .map_err(|_| RSIResult::InternalError)?;
     }
 
     // 縮小の計算量を減らすため、縮小する場合はアルファなしで展開する。
@@ -341,7 +339,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
     };
     decompressor
         .decompress(data, output)
-        .map_err(|_| RSIDecodeResult::FrameDecodeFailure)?;
+        .map_err(|_| RSIResult::FrameDecodeFailure)?;
 
     let (width, height) = (width as u32, height as u32);
     let image = if resize.is_some() {
@@ -349,7 +347,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
     } else {
         RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8)
     }
-    .ok_or(RSIDecodeResult::InternalError)?;
+    .ok_or(RSIResult::InternalError)?;
     Ok(transform(image, size, resize, orientation))
 }
 
@@ -419,12 +417,12 @@ fn transform(
     image.into_rgba8()
 }
 
-pub(crate) fn to_result(error: ImageError) -> RSIDecodeResult {
+pub(crate) fn to_result(error: ImageError) -> RSIResult {
     match error {
-        ImageError::Unsupported(_) => RSIDecodeResult::UnsupportedFormat,
-        ImageError::Limits(_) => RSIDecodeResult::AllocationFailure,
-        ImageError::Decoding(_) | ImageError::IoError(_) => RSIDecodeResult::FrameDecodeFailure,
-        _ => RSIDecodeResult::InternalError,
+        ImageError::Unsupported(_) => RSIResult::UnsupportedFormat,
+        ImageError::Limits(_) => RSIResult::AllocationFailure,
+        ImageError::Decoding(_) | ImageError::IoError(_) => RSIResult::FrameDecodeFailure,
+        _ => RSIResult::InternalError,
     }
 }
 

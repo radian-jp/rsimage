@@ -9,16 +9,19 @@
 extern "C" {
 #endif
 
+/* 結果。-8 と -9 は、圧縮と変換の関数だけが返す */
 typedef enum {
     RSI_OK = 0,
     RSI_INVALID_INPUT = -1,         /* 引数の誤り */
     RSI_HEADER_PARSE_FAILURE = -2,  /* ファイルの構造を読み取れない */
     RSI_FRAME_DECODE_FAILURE = -3,  /* 画素を展開できない */
     RSI_ALLOCATION_FAILURE = -4,    /* 大きさの上限を超えた、またはメモリを確保できない */
-    RSI_UNSUPPORTED_FORMAT = -5,    /* 対応していない形式 */
+    RSI_UNSUPPORTED_FORMAT = -5,    /* 元のファイルが、対応していない形式 */
     RSI_INTERNAL_ERROR = -6,        /* 想定外のエラー */
-    RSI_PASSWORD_REQUIRED = -7      /* パスワードが必要な PDF */
-} RSIDecodeResult;
+    RSI_PASSWORD_REQUIRED = -7,     /* パスワードが必要な PDF */
+    RSI_ENCODE_FAILURE = -8,        /* 画素を圧縮できない */
+    RSI_UNSUPPORTED_OUTPUT = -9     /* 圧縮後の形式や設定に対応していない */
+} RSIResult;
 
 typedef enum { RSI_RGBA = 0, RSI_BGRA = 1 } RSIPixelFormat;
 
@@ -45,32 +48,32 @@ typedef struct {
 } RSIExternalBuffer;
 
 /* 展開後の大きさを受け取り、書き込み先を用意する */
-typedef RSIDecodeResult (__stdcall *RSIAllocateExternalBufferFn)(
+typedef RSIResult (__stdcall *RSIAllocateExternalBufferFn)(
     uint32_t width, uint32_t height, size_t required_bytes, void *user_data, RSIExternalBuffer *out_buffer);
 
 /* 元の大きさで展開する */
-RSIDecodeResult __stdcall rsimage_generic_decode_memory(
+RSIResult __stdcall rsimage_generic_decode_memory(
     const uint8_t *image_data, uint32_t image_data_size,
     RSIPixelFormat format, RSIAllocateFn allocator, RSIDecodedImage *output);
 
 /* 縦横比を保ち、image_width × image_height に収まるように縮小して展開する */
-RSIDecodeResult __stdcall rsimage_generic_decode_resize_memory(
+RSIResult __stdcall rsimage_generic_decode_resize_memory(
     const uint8_t *image_data, uint32_t image_data_size,
     uint32_t image_width, uint32_t image_height, RSIResizeFilter filter,
     RSIPixelFormat format, RSIAllocateFn allocator, RSIDecodedImage *output);
 
 /* 上の2つと同じ処理で、コールバックで受け取ったメモリに書き込む */
-RSIDecodeResult __stdcall rsimage_generic_decode_callback(
+RSIResult __stdcall rsimage_generic_decode_callback(
     const uint8_t *image_data, uint32_t image_data_size,
     RSIPixelFormat format, RSIAllocateExternalBufferFn allocate_callback, void *user_data, RSIDecodedImage *output);
 
-RSIDecodeResult __stdcall rsimage_generic_decode_resize_callback(
+RSIResult __stdcall rsimage_generic_decode_resize_callback(
     const uint8_t *image_data, uint32_t image_data_size,
     uint32_t image_width, uint32_t image_height, RSIResizeFilter filter,
     RSIPixelFormat format, RSIAllocateExternalBufferFn allocate_callback, void *user_data, RSIDecodedImage *output);
 
 /* JPEG だけを展開する。通常は rsimage_generic_decode_memory を使う */
-RSIDecodeResult __stdcall rsimage_jpg_decode_memory(
+RSIResult __stdcall rsimage_jpg_decode_memory(
     const uint8_t *jpeg_data, uint32_t jpeg_data_size,
     RSIPixelFormat format, RSIAllocateFn allocator, RSIDecodedImage *output);
 
@@ -86,29 +89,19 @@ typedef enum {
 typedef struct { RSIDocumentFormat format; uint32_t page_count; } RSIDocumentInfo;
 typedef struct { RSIPageKind kind; float width; float height; } RSIPageInfo;  /* 向きを直した後の大きさ */
 
-RSIDecodeResult __stdcall rsimage_document_open(
+RSIResult __stdcall rsimage_document_open(
     const uint8_t *data, size_t size, RSIDocument **document, RSIDocumentInfo *info);
 
 /* page_index は 0 から */
-RSIDecodeResult __stdcall rsimage_document_page_info(
+RSIResult __stdcall rsimage_document_page_info(
     const RSIDocument *document, uint32_t page_index, RSIPageInfo *info);
 
 /* 縦横比を保ち、max_width × max_height に収まるように展開する */
-RSIDecodeResult __stdcall rsimage_document_decode_page(
+RSIResult __stdcall rsimage_document_decode_page(
     const RSIDocument *document, uint32_t page_index, uint32_t max_width, uint32_t max_height,
     RSIResizeFilter filter, RSIPixelFormat format, RSIAllocateFn allocator, RSIDecodedImage *output);
 
 void __stdcall rsimage_document_close(RSIDocument *document);
-
-/* 圧縮の結果。RSIDecodeResult と共通するエラーは、同じ値 */
-typedef enum {
-    RSI_ENCODE_OK = 0,
-    RSI_ENCODE_INVALID_INPUT = -1,        /* 引数の誤り */
-    RSI_ENCODE_FAILURE = -3,              /* 画素を圧縮できない */
-    RSI_ENCODE_ALLOCATION_FAILURE = -4,   /* 大きさの上限を超えた、またはメモリを確保できない */
-    RSI_ENCODE_UNSUPPORTED_FORMAT = -5,   /* 対応していない形式や設定 */
-    RSI_ENCODE_INTERNAL_ERROR = -6        /* 想定外のエラー */
-} RSIEncodeResult;
 
 /* 圧縮する形式 */
 typedef enum {
@@ -154,25 +147,12 @@ typedef struct {
 } RSIEncodedData;
 
 /* 画素を圧縮して、画像ファイルの内容を作る */
-RSIEncodeResult __stdcall rsimage_encode_memory(
+RSIResult __stdcall rsimage_encode_memory(
     const RSIPixels *pixels, const RSIEncodeOptions *options,
     RSIAllocateFn allocator, RSIEncodedData *output);
 
-/* 変換の結果。RSIDecodeResult と共通するエラーは、同じ値 */
-typedef enum {
-    RSI_CONVERT_OK = 0,
-    RSI_CONVERT_INVALID_INPUT = -1,         /* 引数の誤り */
-    RSI_CONVERT_HEADER_PARSE_FAILURE = -2,  /* 元のファイルの構造を読み取れない */
-    RSI_CONVERT_FRAME_DECODE_FAILURE = -3,  /* 元のファイルの画素を展開できない */
-    RSI_CONVERT_ALLOCATION_FAILURE = -4,    /* 大きさの上限を超えた、またはメモリを確保できない */
-    RSI_CONVERT_UNSUPPORTED_INPUT = -5,     /* 元のファイルが、対応していない形式 */
-    RSI_CONVERT_INTERNAL_ERROR = -6,        /* 想定外のエラー */
-    RSI_CONVERT_ENCODE_FAILURE = -8,        /* 画素を圧縮できない */
-    RSI_CONVERT_UNSUPPORTED_OUTPUT = -9     /* 変換後の形式や設定に対応していない */
-} RSIConvertResult;
-
 /* 画像ファイルを展開し、max_width × max_height に収まるように縮小して、別の形式に圧縮する */
-RSIConvertResult __stdcall rsimage_convert_memory(
+RSIResult __stdcall rsimage_convert_memory(
     const uint8_t *data, size_t size,
     uint32_t max_width, uint32_t max_height, int32_t filter,  /* RSIResizeFilter */
     const RSIEncodeOptions *options, RSIAllocateFn allocator, RSIEncodedData *output);

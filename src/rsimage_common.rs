@@ -2,19 +2,25 @@ use std::ffi::c_void;
 
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RSIDecodeResult {
+pub enum RSIResult {
     Ok = 0,
     InvalidInput = -1,
     HeaderParseFailure = -2,
     FrameDecodeFailure = -3,
     AllocationFailure = -4,
-    /// 対応していない形式
+    /// 元のファイルが、対応していない形式
     UnsupportedFormat = -5,
     /// デコーダー内部の想定外のエラー
     InternalError = -6,
     /// パスワードが必要な PDF
     PasswordRequired = -7,
+    /// 画素を圧縮できない
+    EncodeFailure = -8,
+    /// 圧縮後の形式や設定に対応していない
+    UnsupportedOutput = -9,
 }
+
+pub(crate) type Result<T> = std::result::Result<T, RSIResult>;
 
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,7 +70,7 @@ pub type RSIAllocateExternalBufferFn = unsafe extern "system" fn(
     required_bytes: usize,
     user_data: *mut c_void,
     out_buffer: *mut RSIExternalBuffer,
-) -> RSIDecodeResult;
+) -> RSIResult;
 
 /// リサイズフィルタ選択
 #[repr(i32)]

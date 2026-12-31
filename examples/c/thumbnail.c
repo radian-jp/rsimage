@@ -51,10 +51,10 @@ static int save_bmp(const wchar_t *path, const RSIDecodedImage *image)
     return fclose(file) == 0 && ok;
 }
 
-static RSIDecodeResult save_page(const RSIDocument *document, uint32_t index, const wchar_t *source, const wchar_t *folder)
+static RSIResult save_page(const RSIDocument *document, uint32_t index, const wchar_t *source, const wchar_t *folder)
 {
     RSIPageInfo page;
-    RSIDecodeResult result = rsimage_document_page_info(document, index, &page);
+    RSIResult result = rsimage_document_page_info(document, index, &page);
     if (result != RSI_OK)
         return result;
 
@@ -95,7 +95,7 @@ int wmain(int argc, wchar_t **argv)
 
     RSIDocument *document = NULL;
     RSIDocumentInfo info;
-    RSIDecodeResult result = rsimage_document_open(data, size, &document, &info);
+    RSIResult result = rsimage_document_open(data, size, &document, &info);
     if (result == RSI_OK) {
         CreateDirectoryW(argv[2], NULL);
         for (uint32_t i = 0; i < info.page_count && result == RSI_OK; i++)

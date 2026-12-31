@@ -1,6 +1,6 @@
 //! 複数のページがある形式（PDF、TIFF）を、ページを指定して展開する
 
-use crate::decoder::{self, Output, Resize, Result, write_output};
+use crate::decoder::{self, Output, Resize, write_output};
 use crate::pdf::PdfPages;
 use crate::rsimage_common::*;
 use crate::tiff_pages::{self, TiffPage};
@@ -83,7 +83,7 @@ impl RSIDocument {
             Err(_) if bytes[..bytes.len().min(1024)].windows(5).any(|x| x == b"%PDF-") => {
                 Pages::Pdf(PdfPages::open(data)?)
             }
-            Err(_) => return Err(RSIDecodeResult::UnsupportedFormat),
+            Err(_) => return Err(RSIResult::UnsupportedFormat),
         };
         Ok(Self { data, pages })
     }
@@ -98,7 +98,7 @@ impl RSIDocument {
     }
 
     fn check_index(&self, index: usize) -> Result<()> {
-        if index < self.info().page_count as usize { Ok(()) } else { Err(RSIDecodeResult::InvalidInput) }
+        if index < self.info().page_count as usize { Ok(()) } else { Err(RSIResult::InvalidInput) }
     }
 
     fn page_info(&self, index: usize) -> Result<RSIPageInfo> {
@@ -135,7 +135,7 @@ impl RSIDocument {
                 decoder::decode_reader(pages[index].reader(data), ImageFormat::Tiff, data, resize, format)
             }
             Pages::Pdf(pdf) => {
-                let size = resize.ok_or(RSIDecodeResult::InvalidInput)?;
+                let size = resize.ok_or(RSIResult::InvalidInput)?;
                 pdf.render(index, size.width, size.height, format)
             }
         }
@@ -143,11 +143,11 @@ impl RSIDocument {
 }
 
 /// パニックが起きてもエラーとして返し、呼び出し元のプロセスを終了させない
-fn guard(action: impl FnOnce() -> Result<()>) -> RSIDecodeResult {
+fn guard(action: impl FnOnce() -> Result<()>) -> RSIResult {
     match catch_unwind(AssertUnwindSafe(action)) {
-        Ok(Ok(())) => RSIDecodeResult::Ok,
+        Ok(Ok(())) => RSIResult::Ok,
         Ok(Err(error)) => error,
-        Err(_) => RSIDecodeResult::InternalError,
+        Err(_) => RSIResult::InternalError,
     }
 }
 
@@ -164,9 +164,9 @@ pub extern "system" fn rsimage_document_open(
     size: usize,
     document: *mut *mut RSIDocument,
     info: *mut RSIDocumentInfo,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if data.is_null() || size == 0 || size > isize::MAX as usize || document.is_null() || info.is_null() {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     guard(|| {
@@ -189,9 +189,9 @@ pub extern "system" fn rsimage_document_page_info(
     document: *const RSIDocument,
     page_index: u32,
     info: *mut RSIPageInfo,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if document.is_null() || info.is_null() {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     guard(|| {
@@ -223,9 +223,9 @@ pub extern "system" fn rsimage_document_decode_page(
     format: RSIPixelFormat,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if document.is_null() || output.is_null() || (max_width == 0) != (max_height == 0) {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     guard(|| {

@@ -26,3 +26,6 @@ examples/out/
 examples/c/bin/
 examples/csharp/bin/
 examples/csharp/obj/
+examples/encode/c/bin/
+examples/encode/csharp/bin/
+examples/encode/csharp/obj/

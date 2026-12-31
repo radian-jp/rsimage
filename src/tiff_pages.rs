@@ -3,8 +3,7 @@
 //! image クレートは最初のページしか展開できない。ページの情報（IFD）はファイル内に連結されているため、
 //! 位置を調べておき、先頭にある「最初のページの位置」を差し替えて渡すことで、2 ページ目以降を展開する
 
-use crate::decoder::Result;
-use crate::rsimage_common::RSIDecodeResult;
+use crate::rsimage_common::{RSIResult, Result};
 use image::metadata::Orientation;
 use std::collections::HashSet;
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -118,7 +117,7 @@ pub(crate) fn find_pages(data: &[u8]) -> Result<Vec<TiffPage>> {
     let mut parser = Parser { data, is_little_endian, is_big_tiff: false };
     parser.is_big_tiff = parser.number(2, 2) == Some(43);
     let first = if parser.is_big_tiff { parser.number(8, 8) } else { parser.number(4, 4) };
-    let first = first.ok_or(RSIDecodeResult::HeaderParseFailure)?;
+    let first = first.ok_or(RSIResult::HeaderParseFailure)?;
 
     let mut pages = vec![];
     let mut visited = HashSet::new();

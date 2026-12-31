@@ -14,7 +14,7 @@ use crate::rsimage_common::*;
 /// - `output`: デコード結果を格納するポインタ
 ///
 /// # 戻り値
-/// - `RSIDecodeResult::Ok` (0): 正常終了
+/// - `RSIResult::Ok` (0): 正常終了
 /// - その他の負の値: 各種エラー
 #[unsafe(no_mangle)]
 pub extern "system" fn rsimage_jpg_decode_memory(
@@ -23,7 +23,7 @@ pub extern "system" fn rsimage_jpg_decode_memory(
     format: RSIPixelFormat,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     unsafe {
         export(jpeg_data, jpeg_data_size, Output::Memory(allocator), output, |data| {
             decode_jpeg(data, None, format)

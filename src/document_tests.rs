@@ -83,29 +83,29 @@ impl Drop for Opened {
 }
 
 /// data は Opened より長く使えること
-fn open(data: &[u8]) -> std::result::Result<Opened, RSIDecodeResult> {
+fn open(data: &[u8]) -> std::result::Result<Opened, RSIResult> {
     let mut document = std::ptr::null_mut();
     let mut info = RSIDocumentInfo { format: RSIDocumentFormat::Image, page_count: 0 };
     match rsimage_document_open(data.as_ptr(), data.len(), &mut document, &mut info) {
-        RSIDecodeResult::Ok => Ok(Opened(document, info)),
+        RSIResult::Ok => Ok(Opened(document, info)),
         error => Err(error),
     }
 }
 
-fn info(document: &Opened, index: u32) -> std::result::Result<(RSIPageKind, f32, f32), RSIDecodeResult> {
+fn info(document: &Opened, index: u32) -> std::result::Result<(RSIPageKind, f32, f32), RSIResult> {
     let mut info = RSIPageInfo { kind: RSIPageKind::Raster, width: 0.0, height: 0.0 };
     match rsimage_document_page_info(document.0, index, &mut info) {
-        RSIDecodeResult::Ok => Ok((info.kind, info.width, info.height)),
+        RSIResult::Ok => Ok((info.kind, info.width, info.height)),
         error => Err(error),
     }
 }
 
 /// 展開した大きさと、中央の色を返す
-fn decode(document: &Opened, index: u32, max: (u32, u32)) -> std::result::Result<(u32, u32, [u8; 3]), RSIDecodeResult> {
+fn decode(document: &Opened, index: u32, max: (u32, u32)) -> std::result::Result<(u32, u32, [u8; 3]), RSIResult> {
     let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
     let (filter, format) = (RSIResizeFilter::Triangle, RSIPixelFormat::RGBA);
     match rsimage_document_decode_page(document.0, index, max.0, max.1, filter, format, None, &mut output) {
-        RSIDecodeResult::Ok => {
+        RSIResult::Ok => {
             let pixels = unsafe { std::slice::from_raw_parts(output.image_data, output.size) };
             let center = ((output.height / 2 * output.width + output.width / 2) * 4) as usize;
             let color = pixels[center..center + 3].try_into().unwrap();
@@ -136,9 +136,9 @@ fn tiff_pages() {
         assert_eq!(decode(&document, 1, (15, 15)), Ok((8, 15, GREEN)));
         // 拡大はしない
         assert_eq!(decode(&document, 2, (100, 100)), Ok((10, 10, BLUE)));
-        assert_eq!(decode(&document, 3, (0, 0)), Err(RSIDecodeResult::InvalidInput));
-        assert_eq!(info(&document, 3), Err(RSIDecodeResult::InvalidInput));
-        assert_eq!(decode(&document, 0, (10, 0)), Err(RSIDecodeResult::InvalidInput));
+        assert_eq!(decode(&document, 3, (0, 0)), Err(RSIResult::InvalidInput));
+        assert_eq!(info(&document, 3), Err(RSIResult::InvalidInput));
+        assert_eq!(decode(&document, 0, (10, 0)), Err(RSIResult::InvalidInput));
     }
 }
 
@@ -197,8 +197,8 @@ fn pdf_pages() {
     assert_eq!(info(&document, 0), Ok((RSIPageKind::Vector, 200.0, 100.0)));
     // 元の大きさより拡大できる
     assert_eq!(decode(&document, 0, (800, 800)).map(|x| (x.0, x.1)), Ok((800, 400)));
-    assert_eq!(decode(&document, 0, (0, 0)), Err(RSIDecodeResult::InvalidInput));
-    assert_eq!(decode(&document, 1, (10, 10)), Err(RSIDecodeResult::InvalidInput));
+    assert_eq!(decode(&document, 0, (0, 0)), Err(RSIResult::InvalidInput));
+    assert_eq!(decode(&document, 1, (10, 10)), Err(RSIResult::InvalidInput));
 
     // 先頭に余分なデータがある場合
     let data = [b"abc\r\n".as_slice(), &data].concat();
@@ -222,9 +222,9 @@ fn single_images() {
 
 #[test]
 fn rejects_unknown_data() {
-    assert_eq!(open(&[0; 100]).err(), Some(RSIDecodeResult::UnsupportedFormat));
-    assert_eq!(open(b"%PDF-1.7").err(), Some(RSIDecodeResult::HeaderParseFailure));
-    assert_eq!(open(&[]).err(), Some(RSIDecodeResult::InvalidInput));
+    assert_eq!(open(&[0; 100]).err(), Some(RSIResult::UnsupportedFormat));
+    assert_eq!(open(b"%PDF-1.7").err(), Some(RSIResult::HeaderParseFailure));
+    assert_eq!(open(&[]).err(), Some(RSIResult::InvalidInput));
 }
 
 #[test]

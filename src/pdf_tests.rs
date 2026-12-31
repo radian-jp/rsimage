@@ -80,7 +80,7 @@ fn handles_extreme_page_sizes() {
 
     let huge = open(single_page("0 0 9000000 9000000", "", "0 0 9000000 9 re f", &[]));
     assert_eq!(huge.render(0, 500, 500, RSIPixelFormat::RGBA).unwrap().dimensions(), (500, 500));
-    assert_eq!(huge.render(0, u32::MAX, u32::MAX, RSIPixelFormat::RGBA), Err(RSIDecodeResult::AllocationFailure));
+    assert_eq!(huge.render(0, u32::MAX, u32::MAX, RSIPixelFormat::RGBA), Err(RSIResult::AllocationFailure));
 }
 
 #[test]
@@ -106,10 +106,10 @@ fn draws_japanese_without_embedded_font() {
 #[test]
 fn rejects_invalid_data() {
     for data in [vec![], vec![0; 1000], b"%PDF-1.7\n".to_vec()] {
-        assert_eq!(PdfPages::open(data).err(), Some(RSIDecodeResult::HeaderParseFailure));
+        assert_eq!(PdfPages::open(data).err(), Some(RSIResult::HeaderParseFailure));
     }
     let document = open(red_corner(""));
-    assert_eq!(document.render(1, 100, 100, RSIPixelFormat::RGBA), Err(RSIDecodeResult::InvalidInput));
+    assert_eq!(document.render(1, 100, 100, RSIPixelFormat::RGBA), Err(RSIResult::InvalidInput));
 }
 
 #[test]

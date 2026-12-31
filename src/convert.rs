@@ -1,64 +1,11 @@
 //! 画像ファイルを、別の形式の画像ファイルに変換する処理
 
 use crate::decoder::{Resize, decode, icc_profile};
-use crate::encoder::{Format, RSIEncodeOptions, RSIEncodeResult, RSIEncodedData, encode, export};
+use crate::encoder::{Format, RSIEncodeOptions, RSIEncodedData, encode, export};
 use crate::rsimage_common::*;
 use image::RgbaImage;
 use image::imageops::FilterType;
 use moxcms::{CmsError, ColorProfile, Layout, TransformOptions};
-
-/// 変換の結果。展開と圧縮のどちらで失敗したかを区別できる
-///
-/// `RSIDecodeResult` と共通するエラーは、同じ値にする
-#[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RSIConvertResult {
-    Ok = 0,
-    /// 引数の誤り
-    InvalidInput = -1,
-    /// 元のファイルの構造を読み取れない
-    HeaderParseFailure = -2,
-    /// 元のファイルの画素を展開できない
-    FrameDecodeFailure = -3,
-    /// 大きさの上限を超えた、またはメモリを確保できない
-    AllocationFailure = -4,
-    /// 元のファイルが、対応していない形式
-    UnsupportedInput = -5,
-    /// 想定外のエラー
-    InternalError = -6,
-    /// 画素を圧縮できない
-    EncodeFailure = -8,
-    /// 変換後の形式や設定に対応していない
-    UnsupportedOutput = -9,
-}
-
-impl From<RSIDecodeResult> for RSIConvertResult {
-    fn from(result: RSIDecodeResult) -> Self {
-        match result {
-            RSIDecodeResult::Ok => Self::Ok,
-            RSIDecodeResult::InvalidInput => Self::InvalidInput,
-            RSIDecodeResult::HeaderParseFailure => Self::HeaderParseFailure,
-            RSIDecodeResult::FrameDecodeFailure => Self::FrameDecodeFailure,
-            RSIDecodeResult::AllocationFailure => Self::AllocationFailure,
-            // PDF には対応していないので、パスワードを求めることはない
-            RSIDecodeResult::UnsupportedFormat | RSIDecodeResult::PasswordRequired => Self::UnsupportedInput,
-            RSIDecodeResult::InternalError => Self::InternalError,
-        }
-    }
-}
-
-impl From<RSIEncodeResult> for RSIConvertResult {
-    fn from(result: RSIEncodeResult) -> Self {
-        match result {
-            RSIEncodeResult::Ok => Self::Ok,
-            RSIEncodeResult::InvalidInput => Self::InvalidInput,
-            RSIEncodeResult::EncodeFailure => Self::EncodeFailure,
-            RSIEncodeResult::AllocationFailure => Self::AllocationFailure,
-            RSIEncodeResult::UnsupportedFormat => Self::UnsupportedOutput,
-            RSIEncodeResult::InternalError => Self::InternalError,
-        }
-    }
-}
 
 /// 画像ファイルを展開し、必要なら縮小して、別の形式に圧縮する。向きの情報がある場合は、向きを直す。
 ///
@@ -83,7 +30,7 @@ pub extern "system" fn rsimage_convert_memory(
     options: *const RSIEncodeOptions,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIEncodedData,
-) -> RSIConvertResult {
+) -> RSIResult {
     unsafe {
         export(allocator, output, || {
             // 展開には時間がかかるため、先に設定を調べる
@@ -94,10 +41,10 @@ pub extern "system" fn rsimage_convert_memory(
                 2 => FilterType::CatmullRom,
                 3 => FilterType::Gaussian,
                 4 => FilterType::Lanczos3,
-                _ => return Err(RSIConvertResult::InvalidInput),
+                _ => return Err(RSIResult::InvalidInput),
             };
             if data.is_null() || size == 0 || size > isize::MAX as usize || (max_width == 0) != (max_height == 0) {
-                return Err(RSIConvertResult::InvalidInput);
+                return Err(RSIResult::InvalidInput);
             }
             let data = std::slice::from_raw_parts(data, size);
             let resize = (max_width > 0).then_some(Resize { width: max_width, height: max_height, filter });
@@ -106,7 +53,7 @@ pub extern "system" fn rsimage_convert_memory(
     }
 }
 
-fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8>, RSIConvertResult> {
+fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8>> {
     let mut image = decode(data, resize, RSIPixelFormat::RGBA)?;
     let icc = icc_profile(data);
     if let Some(icc) = &icc
@@ -115,11 +62,11 @@ fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8
         // 壊れているプロファイルは、無視する
         let _ = to_srgb(&mut image, icc);
     }
-    Ok(encode(&(&image).into(), format, icc.as_deref())?)
+    encode(&(&image).into(), format, icc.as_deref())
 }
 
 /// 画素の色を、ICC プロファイルが表す色から sRGB に変換する
-fn to_srgb(image: &mut RgbaImage, icc: &[u8]) -> Result<(), CmsError> {
+fn to_srgb(image: &mut RgbaImage, icc: &[u8]) -> std::result::Result<(), CmsError> {
     let transform = ColorProfile::new_from_slice(icc)?.create_transform_8bit(
         Layout::Rgba,
         &ColorProfile::new_srgb(),

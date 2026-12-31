@@ -30,7 +30,7 @@ pub extern "system" fn rsimage_generic_decode_memory(
     format: RSIPixelFormat,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     unsafe {
         export(image_data, image_data_size, Output::Memory(allocator), output, |data| {
             decode(data, None, format)
@@ -52,9 +52,9 @@ pub extern "system" fn rsimage_generic_decode_resize_memory(
     format: RSIPixelFormat,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if image_width == 0 || image_height == 0 {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     let resize = Resize { width: image_width, height: image_height, filter: filter.to_image_filter() };
@@ -74,7 +74,7 @@ pub extern "system" fn rsimage_generic_decode_callback(
     allocate_callback: Option<RSIAllocateExternalBufferFn>,
     user_data: *mut c_void,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     let destination = Output::Callback(allocate_callback, user_data);
     unsafe {
         export(image_data, image_data_size, destination, output, |data| {
@@ -95,9 +95,9 @@ pub extern "system" fn rsimage_generic_decode_resize_callback(
     allocate_callback: Option<RSIAllocateExternalBufferFn>,
     user_data: *mut c_void,
     output: *mut RSIDecodedImage,
-) -> RSIDecodeResult {
+) -> RSIResult {
     if image_width == 0 || image_height == 0 {
-        return RSIDecodeResult::InvalidInput;
+        return RSIResult::InvalidInput;
     }
 
     let resize = Resize { width: image_width, height: image_height, filter: filter.to_image_filter() };

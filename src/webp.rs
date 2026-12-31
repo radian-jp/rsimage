@@ -1,6 +1,6 @@
 //! 非可逆の WebP の圧縮。`image` クレートは可逆だけに対応しているため、libwebp を使う
 
-use crate::encoder::{RSIEncodeResult, Result};
+use crate::rsimage_common::{RSIResult, Result};
 use libwebp_sys::*;
 
 /// 余白のない画素（`alpha` が true の場合は RGBA、false の場合は RGB）を圧縮する
@@ -17,7 +17,7 @@ pub(crate) fn encode(
 ) -> Result<Vec<u8>> {
     let stride = width as usize * if alpha { 4 } else { 3 };
     if width > 16383 || height > 16383 || pixels.len() != stride * height as usize {
-        return Err(RSIEncodeResult::InternalError);
+        return Err(RSIResult::InternalError);
     }
 
     let output = unsafe {
@@ -28,7 +28,7 @@ pub(crate) fn encode(
         if WebPConfigInitInternal(&mut config, WebPPreset::WEBP_PRESET_DEFAULT, quality, version) == 0
             || WebPPictureInitInternal(&mut picture, version) == 0
         {
-            return Err(RSIEncodeResult::InternalError);
+            return Err(RSIResult::InternalError);
         }
         config.method = method;
 
@@ -48,16 +48,16 @@ pub(crate) fn encode(
             picture.error_code,
             WebPEncodingError::VP8_ENC_ERROR_OUT_OF_MEMORY | WebPEncodingError::VP8_ENC_ERROR_BITSTREAM_OUT_OF_MEMORY
         ) {
-            Err(RSIEncodeResult::AllocationFailure)
+            Err(RSIResult::AllocationFailure)
         } else {
-            Err(RSIEncodeResult::EncodeFailure)
+            Err(RSIResult::EncodeFailure)
         };
         WebPPictureFree(&mut picture);
         WebPMemoryWriterClear(&mut writer);
         result?
     };
     match icc {
-        Some(icc) => add_icc(&output, width, height, icc).ok_or(RSIEncodeResult::EncodeFailure),
+        Some(icc) => add_icc(&output, width, height, icc).ok_or(RSIResult::EncodeFailure),
         None => Ok(output),
     }
 }

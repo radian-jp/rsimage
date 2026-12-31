@@ -73,7 +73,7 @@ fn corners(image: &RgbaImage) -> String {
         .collect()
 }
 
-fn call(data: &[u8]) -> (RSIDecodeResult, RSIDecodedImage) {
+fn call(data: &[u8]) -> (RSIResult, RSIDecodedImage) {
     let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
     let result = rsimage_generic_decode_resize_memory(
         data.as_ptr(),
@@ -151,7 +151,7 @@ fn avif_orientations() {
 #[test]
 fn avif_is_unsupported() {
     let data = include_bytes!("testdata/tile_red.avif");
-    assert!(decode(data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::UnsupportedFormat));
+    assert!(decode(data, None, RSIPixelFormat::RGBA) == Err(RSIResult::UnsupportedFormat));
     assert_eq!(icc_profile(data), None);
 }
 
@@ -161,7 +161,7 @@ fn broken_avif() {
     let data = avif(Some(1), Some(1));
     for size in 1..data.len() {
         let _ = AvifFile::parse(&data[..size]).map(|x| x.orientation());
-        assert!(call(&data[..size]).0 != RSIDecodeResult::Ok || size > data.len() / 2);
+        assert!(call(&data[..size]).0 != RSIResult::Ok || size > data.len() / 2);
     }
 }
 
@@ -221,14 +221,14 @@ fn grayscale_and_small_images() {
 
 #[test]
 fn errors() {
-    assert!(call(b"not an image, just some text").0 == RSIDecodeResult::UnsupportedFormat);
+    assert!(call(b"not an image, just some text").0 == RSIResult::UnsupportedFormat);
     let png = encode(&quadrants(64, 64), ImageFormat::Png);
-    assert!(call(&png[..png.len() / 2]).0 == RSIDecodeResult::FrameDecodeFailure);
-    assert!(call(&[]).0 == RSIDecodeResult::InvalidInput);
+    assert!(call(&png[..png.len() / 2]).0 == RSIResult::FrameDecodeFailure);
+    assert!(call(&[]).0 == RSIResult::InvalidInput);
     // 途中で切れた JPEG は、読めた部分を表示するか、エラーにする
     let data = jpeg(&quadrants(400, 200));
     let (result, output) = call(&data[..data.len() / 2]);
-    assert!(result == RSIDecodeResult::Ok || result == RSIDecodeResult::FrameDecodeFailure);
+    assert!(result == RSIResult::Ok || result == RSIResult::FrameDecodeFailure);
     rsimage_free(output.image_data);
 }
 
@@ -238,8 +238,8 @@ fn huge_jpeg_header() {
     let mut data = jpeg(&quadrants(64, 64));
     let sof = data.windows(2).position(|x| x == [0xFF, 0xC0]).unwrap();
     data[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xDC, 0xFF, 0xDC]);
-    assert!(decode_jpeg(&data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::AllocationFailure));
-    assert!(decode(&data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(decode_jpeg(&data, None, RSIPixelFormat::RGBA) == Err(RSIResult::AllocationFailure));
+    assert!(decode(&data, None, RSIPixelFormat::RGBA) == Err(RSIResult::AllocationFailure));
 }
 
 /// 16384x16384 の RGBA まで展開できる。変換で大きくなるグレースケールは、出力の大きさも制限する
@@ -250,16 +250,16 @@ fn size_limits() {
     };
     assert!(check(18487, 9158, 4, None).is_ok());
     assert!(check(16384, 16384, 4, None).is_ok());
-    assert!(check(16385, 16384, 4, None) == Err(RSIDecodeResult::AllocationFailure));
-    assert!(check(16385, 16384, 4, resize(120)) == Err(RSIDecodeResult::AllocationFailure));
-    assert!(check(30000, 30000, 1, None) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check(16385, 16384, 4, None) == Err(RSIResult::AllocationFailure));
+    assert!(check(16385, 16384, 4, resize(120)) == Err(RSIResult::AllocationFailure));
+    assert!(check(30000, 30000, 1, None) == Err(RSIResult::AllocationFailure));
     assert!(check(30000, 30000, 1, resize(120)).is_ok());
-    assert!(check(u32::MAX, u32::MAX, 0, None) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check(u32::MAX, u32::MAX, 0, None) == Err(RSIResult::AllocationFailure));
 
     // 上限を上げても、出力は 2GB 未満に限る
     let bytes = |size: u64| size * size * 4;
     assert!(check_size((20000, 20000), bytes(20000), None, u64::MAX).is_ok());
-    assert!(check_size((23171, 23171), bytes(23171), None, u64::MAX) == Err(RSIDecodeResult::AllocationFailure));
+    assert!(check_size((23171, 23171), bytes(23171), None, u64::MAX) == Err(RSIResult::AllocationFailure));
 }
 
 /// ほかのテストと同時に実行されるため、上限を下げずに確認する
@@ -299,7 +299,7 @@ fn dds() {
 fn panic_becomes_error() {
     let mut output: RSIDecodedImage = unsafe { std::mem::zeroed() };
     let result = unsafe { export([0u8].as_ptr(), 1, Output::Memory(None), &mut output, |_| panic!("test")) };
-    assert!(result == RSIDecodeResult::InternalError);
+    assert!(result == RSIResult::InternalError);
     assert!(output.image_data.is_null());
 }
 
@@ -311,11 +311,11 @@ fn callback_output() {
         required_bytes: usize,
         user_data: *mut c_void,
         out_buffer: *mut RSIExternalBuffer,
-    ) -> RSIDecodeResult {
+    ) -> RSIResult {
         assert_eq!(required_bytes, (width * height * 4) as usize);
         let buffer = unsafe { &mut *(user_data as *mut Vec<u8>) };
         if buffer.capacity() == 1 {
-            return RSIDecodeResult::AllocationFailure;
+            return RSIResult::AllocationFailure;
         }
         buffer.resize(required_bytes, 0);
         unsafe {
@@ -323,7 +323,7 @@ fn callback_output() {
             (*out_buffer).capacity = required_bytes;
             (*out_buffer).image_object_handle = 1234 as *mut c_void;
         }
-        RSIDecodeResult::Ok
+        RSIResult::Ok
     }
 
     let data = jpeg(&quadrants(400, 200));
@@ -345,14 +345,14 @@ fn callback_output() {
 
     let mut buffer = vec![];
     let (result, output) = run(Some(allocate as RSIAllocateExternalBufferFn), &mut buffer);
-    assert!(result == RSIDecodeResult::Ok);
+    assert!(result == RSIResult::Ok);
     assert_eq!((output.width, output.height, output.size), (100, 50, 20000));
     assert!(output.image_data.is_null() && output.image_object_handle as usize == 1234);
     assert_eq!(corners(&RgbaImage::from_raw(100, 50, buffer).unwrap()), "RGBW");
 
     let mut failing = Vec::with_capacity(1);
-    assert!(run(Some(allocate as RSIAllocateExternalBufferFn), &mut failing).0 == RSIDecodeResult::AllocationFailure);
-    assert!(run(None, &mut vec![]).0 == RSIDecodeResult::InvalidInput);
+    assert!(run(Some(allocate as RSIAllocateExternalBufferFn), &mut failing).0 == RSIResult::AllocationFailure);
+    assert!(run(None, &mut vec![]).0 == RSIResult::InvalidInput);
 }
 
 #[test]

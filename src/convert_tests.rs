@@ -29,10 +29,10 @@ fn file(image: &RgbaImage, format: i32, icc: Option<&[u8]>) -> Vec<u8> {
     encode(&Source::from(image), unsafe { Format::read(&options(format)) }.unwrap(), icc).unwrap()
 }
 
-fn run(data: &[u8], size: (u32, u32), options: &RSIEncodeOptions) -> Result<Vec<u8>, RSIConvertResult> {
+fn run(data: &[u8], size: (u32, u32), options: &RSIEncodeOptions) -> Result<Vec<u8>> {
     let mut output = RSIEncodedData { data: 1 as *mut u8, size: 1 };
     let result = rsimage_convert_memory(data.as_ptr(), data.len(), size.0, size.1, 1, options, None, &mut output);
-    if result != RSIConvertResult::Ok {
+    if result != RSIResult::Ok {
         assert!(output.data.is_null() && output.size == 0);
         return Err(result);
     }
@@ -128,7 +128,7 @@ fn large_icc() {
     // JPEG に入れられるのは 255 区画まで
     icc.resize(17_000_000, 0);
     let options = unsafe { Format::read(&options(JPEG)) }.unwrap();
-    assert_eq!(encode(&Source::from(&image), options, Some(&icc)), Err(RSIEncodeResult::EncodeFailure));
+    assert_eq!(encode(&Source::from(&image), options, Some(&icc)), Err(RSIResult::EncodeFailure));
 }
 
 /// RGB の画素に使えないプロファイルや、壊れているプロファイルは引き継がない
@@ -196,12 +196,12 @@ fn output_format() {
 
 #[test]
 fn errors() {
-    use RSIConvertResult::*;
+    use RSIResult::*;
     let png = file(&RgbaImage::new(64, 64), PNG, None);
     let valid = options(PNG);
 
-    assert_eq!(run(b"unknown data", (0, 0), &valid), Err(UnsupportedInput));
-    assert_eq!(run(b"%PDF-1.7", (0, 0), &valid), Err(UnsupportedInput));
+    assert_eq!(run(b"unknown data", (0, 0), &valid), Err(UnsupportedFormat));
+    assert_eq!(run(b"%PDF-1.7", (0, 0), &valid), Err(UnsupportedFormat));
     assert_eq!(run(&png[..60], (0, 0), &valid), Err(FrameDecodeFailure));
     assert_eq!(run(&png, (0, 0), &options(7)), Err(UnsupportedOutput));
     assert_eq!(run(&png, (0, 0), &RSIEncodeOptions { lossless: 1, ..options(AVIF) }), Err(UnsupportedOutput));

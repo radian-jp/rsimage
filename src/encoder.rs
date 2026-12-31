@@ -15,25 +15,6 @@ use tiff::encoder::compression::DeflateLevel;
 use tiff::encoder::{Compression, Predictor, TiffEncoder, TiffValue};
 use tiff::tags::{Tag, Type};
 
-/// 圧縮の結果。`RSIDecodeResult` と共通するエラーは、同じ値にする
-#[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RSIEncodeResult {
-    Ok = 0,
-    /// 引数の誤り
-    InvalidInput = -1,
-    /// 画素を圧縮できない
-    EncodeFailure = -3,
-    /// 大きさの上限を超えた、またはメモリを確保できない
-    AllocationFailure = -4,
-    /// 対応していない形式や設定
-    UnsupportedFormat = -5,
-    /// 想定外のエラー
-    InternalError = -6,
-}
-
-pub(crate) type Result<T> = std::result::Result<T, RSIEncodeResult>;
-
 /// 圧縮する画素（1 画素 4 バイト、アルファは色に掛けていない値）。呼び出し中だけ参照する
 ///
 /// 整数の項目は、範囲外の値を受け取っても安全なように、列挙型にせず値を調べてから使う
@@ -104,11 +85,11 @@ pub extern "system" fn rsimage_encode_memory(
     options: *const RSIEncodeOptions,
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIEncodedData,
-) -> RSIEncodeResult {
+) -> RSIResult {
     unsafe {
         export(allocator, output, || {
             let format = Format::read(options)?;
-            let pixels = pixels.as_ref().ok_or(RSIEncodeResult::InvalidInput)?;
+            let pixels = pixels.as_ref().ok_or(RSIResult::InvalidInput)?;
             encode(&Source::new(pixels)?, format, None)
         })
     }
@@ -118,26 +99,26 @@ pub extern "system" fn rsimage_encode_memory(
 ///
 /// # Safety
 /// `output` は、null か書き込み可能であること
-pub(crate) unsafe fn export<E: From<RSIEncodeResult>>(
+pub(crate) unsafe fn export(
     allocator: Option<RSIAllocateFn>,
     output: *mut RSIEncodedData,
-    make: impl FnOnce() -> std::result::Result<Vec<u8>, E>,
-) -> E {
+    make: impl FnOnce() -> Result<Vec<u8>>,
+) -> RSIResult {
     if output.is_null() {
-        return RSIEncodeResult::InvalidInput.into();
+        return RSIResult::InvalidInput;
     }
     unsafe { output.write(RSIEncodedData { data: std::ptr::null_mut(), size: 0 }) };
 
     let result = catch_unwind(AssertUnwindSafe(|| {
         let data = make()?;
-        let buffer = unsafe { copy_to_memory(&data, allocator) }.ok_or(RSIEncodeResult::AllocationFailure)?;
+        let buffer = unsafe { copy_to_memory(&data, allocator) }.ok_or(RSIResult::AllocationFailure)?;
         unsafe { output.write(RSIEncodedData { data: buffer, size: data.len() }) };
         Ok(())
     }));
     match result {
-        Ok(Ok(())) => RSIEncodeResult::Ok.into(),
+        Ok(Ok(())) => RSIResult::Ok,
         Ok(Err(error)) => error,
-        Err(_) => RSIEncodeResult::InternalError.into(),
+        Err(_) => RSIResult::InternalError,
     }
 }
 
@@ -172,7 +153,7 @@ impl Format {
         if options.is_null()
             || (unsafe { (&raw const (*options).struct_size).read() } as usize) < size_of::<RSIEncodeOptions>()
         {
-            return Err(RSIEncodeResult::InvalidInput);
+            return Err(RSIResult::InvalidInput);
         }
         Self::new(unsafe { &*options })
     }
@@ -185,7 +166,7 @@ impl Format {
             || !(0..=3).contains(&subsampling)
             || !(0..=3).contains(&compression)
         {
-            return Err(RSIEncodeResult::InvalidInput);
+            return Err(RSIResult::InvalidInput);
         }
         // AVIF は、同じ値でもほかの形式より画質が高い
         let default_quality = if options.format == 4 { 75 } else { 85 };
@@ -193,14 +174,14 @@ impl Format {
         let effort = if effort == 0 { 6 } else { effort };
 
         match options.format {
-            1 | 4 if lossless == 1 => Err(RSIEncodeResult::UnsupportedFormat),
+            1 | 4 if lossless == 1 => Err(RSIResult::UnsupportedOutput),
             1 => Ok(Self::Jpeg {
                 quality,
                 subsampling: match subsampling {
                     0 => Subsampling::Auto,
                     1 => Subsampling::None,
                     // image クレートは、間引きに対応していない
-                    _ if cfg!(not(feature = "turbojpeg")) => return Err(RSIEncodeResult::UnsupportedFormat),
+                    _ if cfg!(not(feature = "turbojpeg")) => return Err(RSIResult::UnsupportedOutput),
                     2 => Subsampling::Horizontal,
                     _ => Subsampling::Both,
                 },
@@ -230,7 +211,7 @@ impl Format {
                 _ => Compression::Lzw,
             })),
             6 => Ok(Self::Bmp),
-            _ => Err(RSIEncodeResult::UnsupportedFormat),
+            _ => Err(RSIResult::UnsupportedOutput),
         }
     }
 
@@ -279,10 +260,10 @@ impl<'a> Source<'a> {
     unsafe fn new(pixels: &RSIPixels) -> Result<Self> {
         let RSIPixels { data, size, width, height, stride, format } = *pixels;
         if data.is_null() || width == 0 || height == 0 || !(0..=1).contains(&format) {
-            return Err(RSIEncodeResult::InvalidInput);
+            return Err(RSIResult::InvalidInput);
         }
         if (width as u64 * height as u64).saturating_mul(4) > MAX_OUTPUT_BYTES {
-            return Err(RSIEncodeResult::AllocationFailure);
+            return Err(RSIResult::AllocationFailure);
         }
 
         let row = width as usize * 4;
@@ -293,7 +274,7 @@ impl<'a> Source<'a> {
                 let data = unsafe { std::slice::from_raw_parts(data, required) };
                 Ok(Self { data, width, height, stride, bgra: format == RSIPixelFormat::BGRA as i32 })
             }
-            _ => Err(RSIEncodeResult::InvalidInput),
+            _ => Err(RSIResult::InvalidInput),
         }
     }
 
@@ -311,7 +292,7 @@ impl<'a> Source<'a> {
     fn convert<const N: usize>(&self, convert: impl Fn([u8; 4]) -> [u8; N]) -> Result<Vec<u8>> {
         let size = self.width as usize * self.height as usize * N;
         let mut output = vec![];
-        output.try_reserve_exact(size).map_err(|_| RSIEncodeResult::AllocationFailure)?;
+        output.try_reserve_exact(size).map_err(|_| RSIResult::AllocationFailure)?;
         for &[a, b, c, alpha] in self.pixels() {
             output.extend(convert(if self.bgra { [c, b, a, alpha] } else { [a, b, c, alpha] }));
         }
@@ -341,7 +322,7 @@ impl<'a> Source<'a> {
 /// ICC プロファイルを付けて圧縮する。BMP と AVIF には付けられないため、無視する
 pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Result<Vec<u8>> {
     if source.width.max(source.height) > format.max_side() {
-        return Err(RSIEncodeResult::AllocationFailure);
+        return Err(RSIResult::AllocationFailure);
     }
     if let Format::Jpeg { quality, subsampling, optimize, background } = format {
         let data = encode_jpeg(source, quality, subsampling, optimize, background)?;
@@ -375,13 +356,13 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
                 ExtendedColorType::Rgb8 => encode_tiff::<RGB8>(&pixels, width, height, compression, false, icc),
                 _ => encode_tiff::<RGBA8>(&pixels, width, height, compression, true, icc),
             }
-            .map_err(|_| RSIEncodeResult::EncodeFailure);
+            .map_err(|_| RSIResult::EncodeFailure);
         }
         Format::Jpeg { .. } => unreachable!(),
         #[cfg(feature = "avif-encode")]
         Format::Avif { .. } => unreachable!(),
     }
-    .map_err(|_| RSIEncodeResult::EncodeFailure)?;
+    .map_err(|_| RSIResult::EncodeFailure)?;
     Ok(output)
 }
 
@@ -444,7 +425,7 @@ fn encode_jpeg(
         compressor.set_optimize(optimize)?;
         compressor.compress_to_vec(image)
     };
-    compress().map_err(|_: turbojpeg::Error| RSIEncodeResult::EncodeFailure)
+    compress().map_err(|_: turbojpeg::Error| RSIResult::EncodeFailure)
 }
 
 /// turbojpeg を使わない場合の処理。image クレートは品質だけを指定でき、色差は間引かない
@@ -460,7 +441,7 @@ fn encode_jpeg(
     let mut output = vec![];
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality as u8)
         .write_image(&pixels, source.width, source.height, ExtendedColorType::Rgb8)
-        .map_err(|_| RSIEncodeResult::EncodeFailure)?;
+        .map_err(|_| RSIResult::EncodeFailure)?;
     Ok(output)
 }
 
@@ -483,20 +464,20 @@ fn encode_avif(source: &Source, quality: f32, speed: u8) -> Result<Vec<u8>> {
         .with_bit_depth(BitDepth::Ten)
         .encode_rgba(Img::new(pixels, source.width as usize, source.height as usize))
         .map(|x| x.avif_file)
-        .map_err(|_| RSIEncodeResult::EncodeFailure)
+        .map_err(|_| RSIResult::EncodeFailure)
 }
 
 /// JPEG に ICC プロファイルを付ける。1 つの区画に入る大きさに限りがあるため、分けて書き込む
 fn add_jpeg_icc(jpeg: &[u8], icc: &[u8]) -> Result<Vec<u8>> {
     const MAX_CHUNK: usize = 65535 - 2 - 14;
-    let count = u8::try_from(icc.len().div_ceil(MAX_CHUNK)).map_err(|_| RSIEncodeResult::EncodeFailure)?;
+    let count = u8::try_from(icc.len().div_ceil(MAX_CHUNK)).map_err(|_| RSIResult::EncodeFailure)?;
 
     // JFIF の区画（APP0）は先頭に置く決まりなので、その後ろに入れる
     let position = match jpeg {
         [_, _, 0xFF, 0xE0, high, low, ..] => 4 + u16::from_be_bytes([*high, *low]) as usize,
         _ => 2,
     };
-    let (head, tail) = jpeg.split_at_checked(position).ok_or(RSIEncodeResult::InternalError)?;
+    let (head, tail) = jpeg.split_at_checked(position).ok_or(RSIResult::InternalError)?;
     let mut output = Vec::with_capacity(jpeg.len() + icc.len() + count as usize * 18);
     output.extend(head);
     for (chunk, number) in icc.chunks(MAX_CHUNK).zip(1u8..=255) {

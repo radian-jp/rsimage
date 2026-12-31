@@ -3,8 +3,8 @@
 //! `image` クレートは、小さい画像を並べて 1 枚にする形式（grid）と、切り抜き（clap）に対応していない。
 //! これらは、中の画像を 1 枚ずつ単独の AVIF に組み直して `image` クレートで展開し、並べたり切り抜いたりする
 
-use crate::decoder::{Result, check_canvas_size, decode_plain};
-use crate::rsimage_common::RSIDecodeResult;
+use crate::decoder::{check_canvas_size, decode_plain};
+use crate::rsimage_common::{RSIResult, Result};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use std::borrow::Cow;
@@ -161,7 +161,7 @@ impl<'a> AvifFile<'a> {
 
     /// 表示する画像を `image` クレートに渡してよいかどうかを調べる
     pub(crate) fn check(&self) -> Result<()> {
-        let item = self.item(self.primary).ok_or(RSIDecodeResult::HeaderParseFailure)?;
+        let item = self.item(self.primary).ok_or(RSIResult::HeaderParseFailure)?;
         check_picture(&item.data)?;
         self.alpha_of(item.id).map_or(Ok(()), |x| check_picture(&x.data))
     }
@@ -208,7 +208,7 @@ impl<'a> AvifFile<'a> {
 
     /// 並べる処理と切り抜きをして展開する。向きは直さない
     pub(crate) fn decode(&self) -> Result<RgbaImage> {
-        let item = self.item(self.primary).ok_or(RSIDecodeResult::HeaderParseFailure)?;
+        let item = self.item(self.primary).ok_or(RSIResult::HeaderParseFailure)?;
         let image = if item.kind == *b"grid" {
             self.decode_grid(item)?
         } else {
@@ -225,7 +225,7 @@ impl<'a> AvifFile<'a> {
     }
 
     fn decode_grid(&self, item: &Item) -> Result<RgbaImage> {
-        const BROKEN: RSIDecodeResult = RSIDecodeResult::HeaderParseFailure;
+        const BROKEN: RSIResult = RSIResult::HeaderParseFailure;
         let grid = Grid::parse(&item.data).ok_or(BROKEN)?;
         let count = (grid.rows * grid.columns) as usize;
         let tiles = self.tiles_of(item.id).filter(|x| x.len() == count).ok_or(BROKEN)?;
@@ -304,7 +304,7 @@ fn copy_tile(canvas: &mut RgbaImage, image: &RgbaImage, x: u32, y: u32) {
 /// 1 枚の画像を、単独の AVIF に組み直して展開する
 fn decode_item(item: &Item, alpha: Option<&Item>) -> Result<RgbaImage> {
     if item.kind != *b"av01" {
-        return Err(RSIDecodeResult::UnsupportedFormat);
+        return Err(RSIResult::UnsupportedFormat);
     }
 
     let alpha = alpha.filter(|x| x.kind == *b"av01");
@@ -335,7 +335,7 @@ fn decode_item(item: &Item, alpha: Option<&Item>) -> Result<RgbaImage> {
 ///
 /// `image` クレートは、絵が含まれていない場合に、出力されるのを待ち続けて終わらない
 fn check_picture(data: &[u8]) -> Result<()> {
-    has_picture(data).filter(|&x| x).map(|_| ()).ok_or(RSIDecodeResult::FrameDecodeFailure)
+    has_picture(data).filter(|&x| x).map(|_| ()).ok_or(RSIResult::FrameDecodeFailure)
 }
 
 fn has_picture(data: &[u8]) -> Option<bool> {

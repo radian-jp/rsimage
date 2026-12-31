@@ -51,7 +51,7 @@ unsafe extern "system" {
     fn rsimage_free(image_data: *mut u8);
 }
 
-/// `RSIDecodeResult` の 0 以外の値
+/// `RSIResult` の 0 以外の値
 #[derive(Debug)]
 pub struct DecodeError(i32);
 

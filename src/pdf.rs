@@ -1,6 +1,5 @@
 //! PDF のページの描画
 
-use crate::decoder::Result;
 use crate::rsimage_common::*;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::font::{FallbackFontQuery, FontData, FontQuery};
@@ -29,9 +28,9 @@ impl PdfPages {
     /// `data` はコピーせず、閉じるまで参照し続ける
     pub fn open(data: impl AsRef<[u8]> + Send + Sync + 'static) -> Result<Self> {
         let pdf = Pdf::new(Arc::new(data)).map_err(|x| match x {
-            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => RSIDecodeResult::PasswordRequired,
-            LoadPdfError::Decryption(_) => RSIDecodeResult::UnsupportedFormat,
-            LoadPdfError::Invalid => RSIDecodeResult::HeaderParseFailure,
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => RSIResult::PasswordRequired,
+            LoadPdfError::Decryption(_) => RSIResult::UnsupportedFormat,
+            LoadPdfError::Invalid => RSIResult::HeaderParseFailure,
         })?;
         let settings = InterpreterSettings { font_resolver: Arc::new(resolve_font), ..Default::default() };
         Ok(Self { pdf, settings })
@@ -43,12 +42,12 @@ impl PdfPages {
 
     /// ページの大きさ（ポイント）。回転の指定を反映した向きで返す
     pub fn page_size(&self, index: usize) -> Result<(f32, f32)> {
-        let page = self.pdf.pages().get(index).ok_or(RSIDecodeResult::InvalidInput)?;
+        let page = self.pdf.pages().get(index).ok_or(RSIResult::InvalidInput)?;
         let (width, height) = page.render_dimensions();
         if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
             Ok((width, height))
         } else {
-            Err(RSIDecodeResult::HeaderParseFailure)
+            Err(RSIResult::HeaderParseFailure)
         }
     }
 
@@ -60,7 +59,7 @@ impl PdfPages {
         let width = ((page_width * scale).round() as u32).clamp(1, max_width);
         let height = ((page_height * scale).round() as u32).clamp(1, max_height);
         if width as u64 * height as u64 * 4 > MAX_RENDER_BYTES {
-            return Err(RSIDecodeResult::AllocationFailure);
+            return Err(RSIResult::AllocationFailure);
         }
 
         // 描画後のサイズは「ページの大きさ × 倍率」の切り捨てで決まるため、誤差で 1 小さくならないように少し足す
@@ -79,7 +78,7 @@ impl PdfPages {
                 pixel.swap(0, 2);
             }
         }
-        RgbaImage::from_raw(pixmap.width() as u32, pixmap.height() as u32, pixels).ok_or(RSIDecodeResult::InternalError)
+        RgbaImage::from_raw(pixmap.width() as u32, pixmap.height() as u32, pixels).ok_or(RSIResult::InternalError)
     }
 }
 

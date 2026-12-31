@@ -33,7 +33,7 @@ fn pixels(data: &[u8], width: u32, height: u32) -> RSIPixels {
 fn run(pixels: &RSIPixels, options: &RSIEncodeOptions) -> Result<Vec<u8>> {
     let mut output = RSIEncodedData { data: 1 as *mut u8, size: 1 };
     let result = rsimage_encode_memory(pixels, options, None, &mut output);
-    if result != RSIEncodeResult::Ok {
+    if result != RSIResult::Ok {
         assert!(output.data.is_null() && output.size == 0);
         return Err(result);
     }
@@ -148,7 +148,7 @@ fn jpeg_settings_without_turbojpeg() {
     assert_eq!(run_image(&image, &with(0)), run_image(&image, &with(1)));
     for subsampling in [2, 3] {
         let result = run(&pixels(image.as_raw(), 64, 40), &with(subsampling));
-        assert_eq!(result, Err(RSIEncodeResult::UnsupportedFormat));
+        assert_eq!(result, Err(RSIResult::UnsupportedOutput));
     }
 }
 
@@ -157,7 +157,7 @@ fn jpeg_settings_without_turbojpeg() {
 fn avif_is_unsupported() {
     let image = gradient(16, 16, false);
     let result = run(&pixels(image.as_raw(), 16, 16), &options(AVIF));
-    assert_eq!(result, Err(RSIEncodeResult::UnsupportedFormat));
+    assert_eq!(result, Err(RSIResult::UnsupportedOutput));
 }
 
 #[cfg(feature = "turbojpeg")]
@@ -280,15 +280,15 @@ fn invalid_pixels() {
         RSIPixels { format: 2, ..valid() },
         RSIPixels { format: -1, ..valid() },
     ] {
-        assert_eq!(run(&source, &png), Err(RSIEncodeResult::InvalidInput));
+        assert_eq!(run(&source, &png), Err(RSIResult::InvalidInput));
     }
 
     // 読み取る前に、大きさの上限を調べる
     let huge = RSIPixels { width: u32::MAX, height: u32::MAX, size: usize::MAX, ..valid() };
-    assert_eq!(run(&huge, &png), Err(RSIEncodeResult::AllocationFailure));
+    assert_eq!(run(&huge, &png), Err(RSIResult::AllocationFailure));
 
     let mut output = RSIEncodedData { data: null_mut(), size: 0 };
-    let invalid = RSIEncodeResult::InvalidInput;
+    let invalid = RSIResult::InvalidInput;
     assert_eq!(rsimage_encode_memory(null(), &png, None, &mut output), invalid);
     assert_eq!(rsimage_encode_memory(&valid(), null(), None, &mut output), invalid);
     assert_eq!(rsimage_encode_memory(&valid(), &png, None, null_mut()), invalid);
@@ -309,7 +309,7 @@ fn invalid_options() {
         RSIEncodeOptions { subsampling: 4, ..png },
         RSIEncodeOptions { compression: 4, ..png },
     ] {
-        assert_eq!(result(options), RSIEncodeResult::InvalidInput);
+        assert_eq!(result(options), RSIResult::InvalidInput);
     }
     for options in [
         options(0),
@@ -317,7 +317,7 @@ fn invalid_options() {
         RSIEncodeOptions { lossless: 1, ..options(AVIF) },
         RSIEncodeOptions { lossless: 1, ..options(JPEG) },
     ] {
-        assert_eq!(result(options), RSIEncodeResult::UnsupportedFormat);
+        assert_eq!(result(options), RSIResult::UnsupportedOutput);
     }
 
     // 項目が増えた、新しい構造体も受け取れる
@@ -330,17 +330,17 @@ fn side_limits() {
     let lossy = RSIEncodeOptions { lossless: 0, ..options(WEBP) };
     let data = vec![255u8; 16384 * 4];
     assert_eq!(open(&run(&pixels(&data, 16383, 1), &lossy).unwrap()).dimensions(), (16383, 1));
-    assert_eq!(run(&pixels(&data, 16384, 1), &lossy), Err(RSIEncodeResult::AllocationFailure));
+    assert_eq!(run(&pixels(&data, 16384, 1), &lossy), Err(RSIResult::AllocationFailure));
     let data = vec![255u8; 65536 * 4];
     if cfg!(feature = "avif-encode") {
-        assert_eq!(run(&pixels(&data, 65536, 1), &options(AVIF)), Err(RSIEncodeResult::AllocationFailure));
+        assert_eq!(run(&pixels(&data, 65536, 1), &options(AVIF)), Err(RSIResult::AllocationFailure));
     }
 
     for (format, limit) in [(WEBP, 16383), (JPEG, 65500)] {
         let data = vec![255u8; (limit as usize + 1) * 4];
         assert_eq!(open(&run(&pixels(&data, limit, 1), &options(format)).unwrap()).dimensions(), (limit, 1));
         let result = run(&pixels(&data, limit + 1, 1), &options(format));
-        assert_eq!(result, Err(RSIEncodeResult::AllocationFailure));
+        assert_eq!(result, Err(RSIResult::AllocationFailure));
     }
 }
 
@@ -357,10 +357,10 @@ fn custom_allocator() {
     let source = pixels(image.as_raw(), 10, 10);
     let mut output = RSIEncodedData { data: null_mut(), size: 0 };
     let result = rsimage_encode_memory(&source, &options(PNG), Some(fail), &mut output);
-    assert_eq!(result, RSIEncodeResult::AllocationFailure);
+    assert_eq!(result, RSIResult::AllocationFailure);
 
     let result = rsimage_encode_memory(&source, &options(PNG), Some(leak), &mut output);
-    assert_eq!(result, RSIEncodeResult::Ok);
+    assert_eq!(result, RSIResult::Ok);
     let data = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(output.data, output.size)) };
     assert_eq!(open(&data), image);
 }
