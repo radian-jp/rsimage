@@ -109,7 +109,9 @@ pub extern "system" fn rsimage_convert_memory(
 fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8>, RSIConvertResult> {
     let mut image = decode(data, resize, RSIPixelFormat::RGBA)?;
     let icc = icc_profile(data);
-    if let (Format::Bmp | Format::Avif { .. }, Some(icc)) = (&format, &icc) {
+    if let Some(icc) = &icc
+        && !format.supports_icc()
+    {
         // 壊れているプロファイルは、無視する
         let _ = to_srgb(&mut image, icc);
     }

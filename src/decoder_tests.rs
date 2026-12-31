@@ -1,7 +1,7 @@
 use super::*;
 use crate::generic_decoder::*;
 use image::codecs::jpeg::JpegEncoder;
-use image::{GenericImageView, Rgb};
+use image::{GenericImageView, Rgb, RgbImage};
 
 /// 左上=赤、右上=緑、左下=青、右下=白
 fn quadrants(width: u32, height: u32) -> RgbImage {
@@ -32,6 +32,7 @@ fn with_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
     [&jpeg[..2], &exif, &jpeg[2..]].concat()
 }
 
+#[cfg(feature = "avif-decode")]
 /// 64x32 の quadrants の AVIF に、回転（反時計回りに 90 度単位）と反転（0=上下、1=左右）を付ける
 fn avif(rotation: Option<u8>, mirror: Option<u8>) -> Vec<u8> {
     // 向きの情報として irot と imir の両方が入っている
@@ -113,6 +114,7 @@ fn all_orientations() {
     }
 }
 
+#[cfg(feature = "avif-decode")]
 #[test]
 fn avif_orientations() {
     for (rotation, mirror, expected) in [
@@ -145,6 +147,15 @@ fn avif_orientations() {
     }
 }
 
+#[cfg(not(feature = "avif-decode"))]
+#[test]
+fn avif_is_unsupported() {
+    let data = include_bytes!("testdata/tile_red.avif");
+    assert!(decode(data, None, RSIPixelFormat::RGBA) == Err(RSIDecodeResult::UnsupportedFormat));
+    assert_eq!(icc_profile(data), None);
+}
+
+#[cfg(feature = "avif-decode")]
 #[test]
 fn broken_avif() {
     let data = avif(Some(1), Some(1));
@@ -356,6 +367,7 @@ fn other_formats() {
 }
 
 /// turbojpeg で RGB に変換できない CMYK の JPEG も、image クレートで展開できる
+#[cfg(feature = "turbojpeg")]
 #[test]
 fn cmyk_jpeg_falls_back() {
     let pixels = vec![200u8; 64 * 64 * 4];

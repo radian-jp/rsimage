@@ -1,14 +1,16 @@
 //! 展開、縮小、出力の共通処理
 
+#[cfg(feature = "avif-decode")]
 use crate::avif::AvifFile;
 use crate::rsimage_common::*;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage};
 use std::ffi::c_void;
 use std::io::{BufRead, Cursor, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "turbojpeg")]
 use turbojpeg::{Decompressor, ScalingFactor};
 
 /// 展開した画像の最大サイズ（バイト）の初期値。1 画素 4 バイトの場合、16384x16384 まで展開できる
@@ -161,7 +163,10 @@ pub(crate) fn guess_format(data: &[u8]) -> Result<ImageFormat> {
     if data.starts_with(b"II\x2B\0") || data.starts_with(b"MM\0\x2B") {
         return Ok(ImageFormat::Tiff);
     }
-    image::guess_format(data).map_err(to_result)
+    match image::guess_format(data).map_err(to_result)? {
+        ImageFormat::Avif if cfg!(not(feature = "avif-decode")) => Err(RSIDecodeResult::UnsupportedFormat),
+        image_format => Ok(image_format),
+    }
 }
 
 /// 形式を自動判別して展開する。戻り値の画素の並びは `format` で指定した順になる
@@ -169,12 +174,14 @@ pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat
     let image_format = guess_format(data)?;
 
     // CMYK など turbojpeg で展開できない JPEG は、image クレートで展開する
-    if image_format == ImageFormat::Jpeg
+    if cfg!(feature = "turbojpeg")
+        && image_format == ImageFormat::Jpeg
         && let Ok(image) = decode_jpeg(data, resize, format)
     {
         return Ok(image);
     }
 
+    #[cfg(feature = "avif-decode")]
     if image_format == ImageFormat::Avif {
         let file = AvifFile::parse(data).ok_or(RSIDecodeResult::HeaderParseFailure)?;
         // 小さい画像を並べた AVIF と、切り抜きのある AVIF は、image クレートで展開できない
@@ -203,6 +210,7 @@ pub(crate) fn decode_reader(
 }
 
 /// image クレートで、縮小や向きの処理をせずに展開する
+#[cfg(feature = "avif-decode")]
 pub(crate) fn decode_plain(data: &[u8], image_format: ImageFormat) -> Result<DynamicImage> {
     let decoder = open_decoder(Cursor::new(data), image_format, None)?;
     DynamicImage::from_decoder(decoder).map_err(to_result)
@@ -234,6 +242,7 @@ fn limited_decoder<'a>(reader: impl BufRead + Seek + 'a, image_format: ImageForm
 pub(crate) fn icc_profile(data: &[u8]) -> Option<Vec<u8>> {
     let profile = match guess_format(data).ok()? {
         // image クレートは、デコーダーを作る時点で画素まで展開するため使わない
+        #[cfg(feature = "avif-decode")]
         ImageFormat::Avif => AvifFile::parse(data)?.icc_profile()?.to_vec(),
         // image クレートは、画素のバイト数をタグの大きさの上限にするため、小さい画像では読めない
         ImageFormat::Tiff => {
@@ -266,6 +275,7 @@ fn finish(
 }
 
 /// 1 画素 4 バイトの画像が、上限に収まるかどうかを調べる
+#[cfg(feature = "avif-decode")]
 pub(crate) fn check_canvas_size(width: u32, height: u32) -> Result<()> {
     let bytes = (width as u64 * height as u64).saturating_mul(4);
     check_size((width, height), bytes, None, max_image_bytes())
@@ -281,7 +291,14 @@ fn check_size((width, height): (u32, u32), decoded_bytes: u64, resize: Option<Re
     Ok(())
 }
 
+/// JPEG を展開する。turbojpeg を使わない場合の処理
+#[cfg(not(feature = "turbojpeg"))]
+pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+    decode_reader(Cursor::new(data), ImageFormat::Jpeg, data, resize, format)
+}
+
 /// JPEG を turbojpeg で展開する。縮小する場合は、必要な大きさまで縮小しながら展開する
+#[cfg(feature = "turbojpeg")]
 pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
     let mut decompressor = Decompressor::new().map_err(|_| RSIDecodeResult::InternalError)?;
     let header = decompressor
@@ -328,7 +345,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
 
     let (width, height) = (width as u32, height as u32);
     let image = if resize.is_some() {
-        RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
+        image::RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
     } else {
         RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8)
     }
@@ -337,6 +354,7 @@ pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelF
 }
 
 /// 縮小後のサイズを下回らない範囲で、最も小さく展開できる縮小率を選ぶ
+#[cfg(feature = "turbojpeg")]
 fn scaling_factor(width: usize, height: usize, target_width: usize, target_height: usize) -> ScalingFactor {
     Decompressor::supported_scaling_factors()
         .into_iter()
@@ -349,8 +367,10 @@ fn scaling_factor(width: usize, height: usize, target_width: usize, target_heigh
 }
 
 /// 向きの情報を取得する。取得できない場合は、そのままの向きとする
+#[cfg_attr(not(feature = "avif-decode"), allow(unused_variables))]
 pub(crate) fn orientation(decoder: &mut impl ImageDecoder, image_format: ImageFormat, data: &[u8]) -> Orientation {
     match image_format {
+        #[cfg(feature = "avif-decode")]
         ImageFormat::Avif => AvifFile::parse(data).map_or(Orientation::NoTransforms, |x| x.orientation()),
         _ => decoder.orientation().unwrap_or(Orientation::NoTransforms),
     }
@@ -370,6 +390,7 @@ fn swaps_size(orientation: Orientation) -> bool {
 }
 
 /// Exif の向きを取得する。取得できない場合は、そのままの向きとする
+#[cfg(feature = "turbojpeg")]
 fn jpeg_orientation(data: &[u8]) -> Orientation {
     image::codecs::jpeg::JpegDecoder::new(Cursor::new(data))
         .and_then(|mut x| x.orientation())

@@ -14,7 +14,6 @@ use tiff::encoder::colortype::{ColorType, RGB8, RGBA8};
 use tiff::encoder::compression::DeflateLevel;
 use tiff::encoder::{Compression, Predictor, TiffEncoder, TiffValue};
 use tiff::tags::{Tag, Type};
-use turbojpeg::{Compressor, Subsamp};
 
 /// 圧縮の結果。`RSIDecodeResult` と共通するエラーは、同じ値にする
 #[repr(i32)]
@@ -142,12 +141,22 @@ pub(crate) unsafe fn export<E: From<RSIEncodeResult>>(
     }
 }
 
+/// JPEG の色差の間引き
+#[derive(Clone, Copy)]
+pub(crate) enum Subsampling {
+    Auto,
+    None,
+    Horizontal,
+    Both,
+}
+
 /// 値を調べ終えた、形式と圧縮の設定
 pub(crate) enum Format {
-    Jpeg { quality: i32, subsampling: Subsamp, optimize: bool, background: [u8; 3] },
+    Jpeg { quality: i32, subsampling: Subsampling, optimize: bool, background: [u8; 3] },
     Png(CompressionType),
     WebP { quality: f32, method: i32 },
     WebPLossless,
+    #[cfg(feature = "avif-encode")]
     Avif { quality: f32, speed: u8 },
     Tiff(Compression),
     Bmp,
@@ -188,12 +197,12 @@ impl Format {
             1 => Ok(Self::Jpeg {
                 quality,
                 subsampling: match subsampling {
-                    1 => Subsamp::None,
-                    2 => Subsamp::Sub2x1,
-                    3 => Subsamp::Sub2x2,
-                    // 高い品質を指定した場合は、色のにじみも避ける
-                    _ if quality >= 90 => Subsamp::None,
-                    _ => Subsamp::Sub2x2,
+                    0 => Subsampling::Auto,
+                    1 => Subsampling::None,
+                    // image クレートは、間引きに対応していない
+                    _ if cfg!(not(feature = "turbojpeg")) => return Err(RSIEncodeResult::UnsupportedFormat),
+                    2 => Subsampling::Horizontal,
+                    _ => Subsampling::Both,
                 },
                 optimize: effort >= 4,
                 background: match background {
@@ -208,7 +217,8 @@ impl Format {
             3 if lossless == 1 => Ok(Self::WebPLossless),
             // 既定値の 6 が、libwebp の既定値（4）になるようにする
             3 => Ok(Self::WebP { quality: quality as f32, method: [0, 1, 2, 3, 3, 4, 5, 6, 6][effort as usize - 1] }),
-            // 値が大きいほど速い。3 以下は時間がかかるだけで、ほとんど小さくならない
+            // speed は、値が大きいほど速い。3 以下は時間がかかるだけで、ほとんど小さくならない
+            #[cfg(feature = "avif-encode")]
             4 => Ok(Self::Avif { quality: quality as f32, speed: [10, 9, 8, 8, 7, 6, 5, 4, 3][effort as usize - 1] }),
             5 => Ok(Self::Tiff(match compression {
                 1 => Compression::Uncompressed,
@@ -224,11 +234,22 @@ impl Format {
         }
     }
 
+    /// ICC プロファイルを付けられるかどうか。付けられない形式では、`encode` は指定されたプロファイルを無視する
+    pub(crate) fn supports_icc(&self) -> bool {
+        match self {
+            Self::Bmp => false,
+            #[cfg(feature = "avif-encode")]
+            Self::Avif { .. } => false,
+            _ => true,
+        }
+    }
+
     /// 縦と横の上限
     fn max_side(&self) -> u32 {
         match self {
             Self::Jpeg { .. } => 65500, // libjpeg-turbo の上限
             Self::WebP { .. } | Self::WebPLossless => 16383, // libwebp の上限。超えると、開けないソフトがある
+            #[cfg(feature = "avif-encode")]
             Self::Avif { .. } => 65535,   // AV1 の上限
             _ => u32::MAX,
         }
@@ -329,6 +350,7 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
             None => Ok(data),
         };
     }
+    #[cfg(feature = "avif-encode")]
     if let Format::Avif { quality, speed } = format {
         return encode_avif(source, quality, speed);
     }
@@ -355,7 +377,9 @@ pub(crate) fn encode(source: &Source, format: Format, icc: Option<&[u8]>) -> Res
             }
             .map_err(|_| RSIEncodeResult::EncodeFailure);
         }
-        Format::Jpeg { .. } | Format::Avif { .. } => unreachable!(),
+        Format::Jpeg { .. } => unreachable!(),
+        #[cfg(feature = "avif-encode")]
+        Format::Avif { .. } => unreachable!(),
     }
     .map_err(|_| RSIEncodeResult::EncodeFailure)?;
     Ok(output)
@@ -375,38 +399,42 @@ fn write_with_icc(
     encoder.write_image(pixels, width, height, color)
 }
 
+/// 透過している画素を、背景の色と合成した RGB の画素を作る
+fn blend(source: &Source, background: [u8; 3]) -> Result<Vec<u8>> {
+    source.convert(|[r, g, b, alpha]| {
+        let blend = |color: u8, back: u8| {
+            ((color as u32 * alpha as u32 + back as u32 * (255 - alpha as u32) + 127) / 255) as u8
+        };
+        [blend(r, background[0]), blend(g, background[1]), blend(b, background[2])]
+    })
+}
+
+#[cfg(feature = "turbojpeg")]
 fn encode_jpeg(
     source: &Source,
     quality: i32,
-    subsampling: Subsamp,
+    subsampling: Subsampling,
     optimize: bool,
     background: [u8; 3],
 ) -> Result<Vec<u8>> {
+    use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
+
     // 透過がない場合は、元の画素をそのまま渡す
     let (width, height) = (source.width as usize, source.height as usize);
     let blended;
     let image = if source.is_opaque() {
-        turbojpeg::Image {
-            pixels: source.data,
-            width,
-            pitch: source.stride,
-            height,
-            format: if source.bgra { turbojpeg::PixelFormat::BGRA } else { turbojpeg::PixelFormat::RGBA },
-        }
+        let format = if source.bgra { PixelFormat::BGRA } else { PixelFormat::RGBA };
+        Image { pixels: source.data, width, pitch: source.stride, height, format }
     } else {
-        blended = source.convert(|[r, g, b, alpha]| {
-            let blend = |color: u8, back: u8| {
-                ((color as u32 * alpha as u32 + back as u32 * (255 - alpha as u32) + 127) / 255) as u8
-            };
-            [blend(r, background[0]), blend(g, background[1]), blend(b, background[2])]
-        })?;
-        turbojpeg::Image {
-            pixels: blended.as_slice(),
-            width,
-            pitch: width * 3,
-            height,
-            format: turbojpeg::PixelFormat::RGB,
-        }
+        blended = blend(source, background)?;
+        Image { pixels: blended.as_slice(), width, pitch: width * 3, height, format: PixelFormat::RGB }
+    };
+    let subsampling = match subsampling {
+        // 高い品質を指定した場合は、色のにじみも避ける
+        Subsampling::Auto if quality >= 90 => Subsamp::None,
+        Subsampling::Auto | Subsampling::Both => Subsamp::Sub2x2,
+        Subsampling::Horizontal => Subsamp::Sub2x1,
+        Subsampling::None => Subsamp::None,
     };
 
     let compress = || {
@@ -419,10 +447,28 @@ fn encode_jpeg(
     compress().map_err(|_: turbojpeg::Error| RSIEncodeResult::EncodeFailure)
 }
 
+/// turbojpeg を使わない場合の処理。image クレートは品質だけを指定でき、色差は間引かない
+#[cfg(not(feature = "turbojpeg"))]
+fn encode_jpeg(
+    source: &Source,
+    quality: i32,
+    _subsampling: Subsampling,
+    _optimize: bool,
+    background: [u8; 3],
+) -> Result<Vec<u8>> {
+    let pixels = blend(source, background)?;
+    let mut output = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality as u8)
+        .write_image(&pixels, source.width, source.height, ExtendedColorType::Rgb8)
+        .map_err(|_| RSIEncodeResult::EncodeFailure)?;
+    Ok(output)
+}
+
 /// AVIF に圧縮する。階調の境目が目立たないように、10 ビットで圧縮する
 ///
 /// 透過がない場合も RGBA で渡す（ravif がアルファを省く）。RGB 用の関数も使ったり、呼び出しを複数に分けたりすると、
 /// AV1 の処理が重複して組み込まれ、DLL が 1MB 以上大きくなる
+#[cfg(feature = "avif-encode")]
 #[inline(never)]
 fn encode_avif(source: &Source, quality: f32, speed: u8) -> Result<Vec<u8>> {
     use ravif::{BitDepth, Encoder, Img, RGBA8};

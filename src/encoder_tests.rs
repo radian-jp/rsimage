@@ -3,6 +3,9 @@ use crate::decoder::{decode, guess_format};
 use image::{ImageFormat, Rgba, RgbaImage};
 use std::ptr::{null, null_mut};
 
+/// 圧縮した AVIF を展開して調べられるかどうか
+const CHECK_AVIF: bool = cfg!(all(feature = "avif-encode", feature = "avif-decode"));
+
 const JPEG: i32 = 1;
 const PNG: i32 = 2;
 const WEBP: i32 = 3;
@@ -137,8 +140,31 @@ fn jpeg_round_trip() {
     assert!(low.len() < data.len());
 }
 
+#[cfg(not(feature = "turbojpeg"))]
+#[test]
+fn jpeg_settings_without_turbojpeg() {
+    let image = gradient(64, 40, false);
+    let with = |subsampling| RSIEncodeOptions { subsampling, ..options(JPEG) };
+    assert_eq!(run_image(&image, &with(0)), run_image(&image, &with(1)));
+    for subsampling in [2, 3] {
+        let result = run(&pixels(image.as_raw(), 64, 40), &with(subsampling));
+        assert_eq!(result, Err(RSIEncodeResult::UnsupportedFormat));
+    }
+}
+
+#[cfg(not(feature = "avif-encode"))]
+#[test]
+fn avif_is_unsupported() {
+    let image = gradient(16, 16, false);
+    let result = run(&pixels(image.as_raw(), 16, 16), &options(AVIF));
+    assert_eq!(result, Err(RSIEncodeResult::UnsupportedFormat));
+}
+
+#[cfg(feature = "turbojpeg")]
 #[test]
 fn jpeg_settings() {
+    use turbojpeg::Subsamp;
+
     let image = gradient(64, 40, false);
     let subsampling = |quality, subsampling| {
         let data = run_image(&image, &RSIEncodeOptions { quality, subsampling, ..options(JPEG) });
@@ -161,6 +187,9 @@ fn jpeg_settings() {
 #[test]
 fn lossy_formats() {
     for (format, expected) in [(WEBP, ImageFormat::WebP), (AVIF, ImageFormat::Avif)] {
+        if format == AVIF && !CHECK_AVIF {
+            continue;
+        }
         let with = |quality, effort| RSIEncodeOptions { quality, effort, lossless: 0, ..options(format) };
         // WebP は色差を間引くので、色の変化がゆるやかな画像で比べる
         let image = RgbaImage::from_fn(128, 96, |x, y| Rgba([x as u8 + 60, y as u8 + 80, 120, 255]));
@@ -184,9 +213,10 @@ fn lossy_formats() {
 
 #[test]
 fn lossy_formats_keep_alpha() {
+    let formats = if CHECK_AVIF { &[WEBP, AVIF][..] } else { &[WEBP] };
     // 左から順に、透明、半透明、不透明
     let image = RgbaImage::from_fn(96, 40, |x, _| Rgba([200, 60, 60, [0, 128, 255][x as usize / 32]]));
-    for format in [WEBP, AVIF] {
+    for &format in formats {
         let data = run_image(&image, &RSIEncodeOptions { lossless: 0, ..options(format) });
         let decoded = open(&data);
         for (x, alpha) in [(16, 0), (48, 128), (80, 255)] {
@@ -203,7 +233,8 @@ fn lossy_formats_keep_alpha() {
 /// 圧縮の単位より小さい画像や、奇数の大きさの画像
 #[test]
 fn lossy_formats_of_small_images() {
-    for format in [WEBP, AVIF] {
+    let formats = if CHECK_AVIF { &[WEBP, AVIF][..] } else { &[WEBP] };
+    for &format in formats {
         for (width, height) in [(1, 1), (3, 5), (15, 17), (1, 200)] {
             for alpha in [255, 100] {
                 let image = RgbaImage::from_pixel(width, height, Rgba([90, 100, 110, alpha]));
@@ -301,7 +332,9 @@ fn side_limits() {
     assert_eq!(open(&run(&pixels(&data, 16383, 1), &lossy).unwrap()).dimensions(), (16383, 1));
     assert_eq!(run(&pixels(&data, 16384, 1), &lossy), Err(RSIEncodeResult::AllocationFailure));
     let data = vec![255u8; 65536 * 4];
-    assert_eq!(run(&pixels(&data, 65536, 1), &options(AVIF)), Err(RSIEncodeResult::AllocationFailure));
+    if cfg!(feature = "avif-encode") {
+        assert_eq!(run(&pixels(&data, 65536, 1), &options(AVIF)), Err(RSIEncodeResult::AllocationFailure));
+    }
 
     for (format, limit) in [(WEBP, 16383), (JPEG, 65500)] {
         let data = vec![255u8; (limit as usize + 1) * 4];

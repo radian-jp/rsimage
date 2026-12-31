@@ -88,6 +88,7 @@ fn icc_is_kept_in_lossy_webp() {
     }
 }
 
+#[cfg(all(feature = "avif-encode", feature = "avif-decode"))]
 #[test]
 fn avif_is_converted_to_srgb() {
     let image = RgbaImage::from_pixel(40, 20, Rgba([200, 50, 50, 255]));
@@ -182,6 +183,7 @@ fn output_format() {
         (JPEG, ImageFormat::Jpeg),
         (PNG, ImageFormat::Png),
         (WEBP, ImageFormat::WebP),
+        #[cfg(feature = "avif-encode")]
         (AVIF, ImageFormat::Avif),
         (TIFF, ImageFormat::Tiff),
         (BMP, ImageFormat::Bmp),

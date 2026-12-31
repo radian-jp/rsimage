@@ -4,6 +4,7 @@ use crate::rsimage_common::*;
 /// JPEG データを turbojpeg だけで展開するエクスポート関数.
 ///
 /// `rsimage_generic_decode_memory` も JPEG は turbojpeg で展開するため、通常はそちらを使用する。
+/// `turbojpeg` 機能を外してビルドした場合は、image クレートで展開する。
 ///
 /// # 引数
 /// - `jpeg_data`: JPEG データのポインタ

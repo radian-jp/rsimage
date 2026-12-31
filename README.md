@@ -23,7 +23,7 @@
 
 [圧縮](#画像の圧縮)と[変換](#画像の変換)の出力は、JPEG、PNG、WebP、AVIF、TIFF、BMP に対応しています。
 
-確認しているのは Windows だけです。
+確認しているのは x64 版の Windows だけです。
 
 ## サンプル
 
@@ -355,6 +355,31 @@ cargo test --release --target x86_64-pc-windows-msvc
 Visual C++ の実行用の部品は、DLL の中に組み込みます（`.cargo/config.toml`）。dav1d も、部品を組み込んだものを使ってください。
 
 実行するには、`rsimage.dll` と同じ場所に `dav1d.dll` が必要です。環境の作り方は、IMV の [README](https://github.com/radian-jp/IMV.Avalonia#画像デコード用-dll-の更新) にまとめています。
+
+### 機能を外してビルドする
+
+必要なツールを用意できない場合は、次の機能を外してビルドできます。何も指定しなければ、すべて有効です。
+
+| 機能 | 必要なもの | 外した場合 |
+|---|---|---|
+| `avif-decode` | dav1d、pkg-config、実行時の `dav1d.dll` | AVIF を展開できない（未対応の形式のエラーになる） |
+| `avif-encode` | NASM | AVIF に圧縮できない（未対応の形式のエラーになる） |
+| `turbojpeg` | CMake、NASM | JPEG を `image` クレートで処理する |
+
+`--no-default-features` ですべて外し、残す機能を `--features` に並べます。たとえば、AVIF の展開だけを外す場合は次のようにします。
+
+```powershell
+.\build64.bat --no-default-features --features "avif-encode,turbojpeg"
+```
+
+`build64.bat` に付けた指定は、そのまま `cargo build` に渡します。
+
+すべて外すと、Rust と Visual Studio の「C++ によるデスクトップ開発」だけでビルドできます。
+
+`turbojpeg` を外すと、JPEG の圧縮は次のように変わります。
+
+- 色差を間引かないため、同じ品質でもファイルが大きくなります。`subsampling` に `RSI_SUBSAMPLING_422` か `RSI_SUBSAMPLING_420` を指定すると、未対応の形式のエラーになります
+- `effort` は無視します
 
 ## ライセンス
 
