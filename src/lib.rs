@@ -1,4 +1,5 @@
 mod rsimage_common;
+mod animation;
 #[cfg(feature = "avif-decode")]
 mod avif;
 mod color;
@@ -9,6 +10,7 @@ mod generic_decoder;
 mod document;
 mod encoder;
 mod pdf;
+mod version;
 mod webp;
 mod tiff_pages;
 
@@ -19,3 +21,5 @@ pub use generic_decoder::*;
 pub use document::*;
 pub use encoder::*;
 pub use convert::*;
+pub use animation::*;
+pub use version::*;

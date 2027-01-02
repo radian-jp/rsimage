@@ -1,6 +1,7 @@
 ; rsimage.dll を C 言語などから使うための、インポートライブラリの元（lib /def:rsimage.def /machine:x64）
 LIBRARY rsimage
 EXPORTS
+    rsimage_version
     rsimage_generic_decode_memory
     rsimage_generic_decode_resize_memory
     rsimage_generic_decode_callback
@@ -12,6 +13,10 @@ EXPORTS
     rsimage_document_close
     rsimage_encode_memory
     rsimage_convert_memory
+    rsimage_animation_create
+    rsimage_animation_add
+    rsimage_animation_finish
+    rsimage_animation_close
     rsimage_alloc
     rsimage_free
     rsimage_set_max_image_bytes

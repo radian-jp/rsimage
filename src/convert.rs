@@ -34,14 +34,7 @@ pub extern "system" fn rsimage_convert_memory(
         export(allocator, output, || {
             // 展開には時間がかかるため、先に設定を調べる
             let format = Format::read(options)?;
-            let filter = match filter {
-                0 => FilterType::Nearest,
-                1 => FilterType::Triangle,
-                2 => FilterType::CatmullRom,
-                3 => FilterType::Gaussian,
-                4 => FilterType::Lanczos3,
-                _ => return Err(RSIResult::InvalidInput),
-            };
+            let filter = read_filter(filter)?;
             if data.is_null() || size == 0 || size > isize::MAX as usize || (max_width == 0) != (max_height == 0) {
                 return Err(RSIResult::InvalidInput);
             }
@@ -49,6 +42,18 @@ pub extern "system" fn rsimage_convert_memory(
             let resize = (max_width > 0).then_some(Resize { width: max_width, height: max_height, filter });
             convert(data, resize, format)
         })
+    }
+}
+
+/// `RSIResizeFilter` の値を調べて変換する
+pub(crate) fn read_filter(filter: i32) -> Result<FilterType> {
+    match filter {
+        0 => Ok(FilterType::Nearest),
+        1 => Ok(FilterType::Triangle),
+        2 => Ok(FilterType::CatmullRom),
+        3 => Ok(FilterType::Gaussian),
+        4 => Ok(FilterType::Lanczos3),
+        _ => Err(RSIResult::InvalidInput),
     }
 }
 

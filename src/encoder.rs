@@ -196,8 +196,7 @@ impl Format {
                 level => CompressionType::Level(level as u8),
             })),
             3 if lossless == 1 => Ok(Self::WebPLossless),
-            // 既定値の 6 が、libwebp の既定値（4）になるようにする
-            3 => Ok(Self::WebP { quality: quality as f32, method: [0, 1, 2, 3, 3, 4, 5, 6, 6][effort as usize - 1] }),
+            3 => Ok(Self::WebP { quality: quality as f32, method: webp_method(effort) }),
             // speed は、値が大きいほど速い。3 以下は時間がかかるだけで、ほとんど小さくならない
             #[cfg(feature = "avif-encode")]
             4 => Ok(Self::Avif { quality: quality as f32, speed: [10, 9, 8, 8, 7, 6, 5, 4, 3][effort as usize - 1] }),
@@ -229,7 +228,7 @@ impl Format {
     fn max_side(&self) -> u32 {
         match self {
             Self::Jpeg { .. } => 65500, // libjpeg-turbo の上限
-            Self::WebP { .. } | Self::WebPLossless => 16383, // libwebp の上限。超えると、開けないソフトがある
+            Self::WebP { .. } | Self::WebPLossless => webp::MAX_SIDE,
             #[cfg(feature = "avif-encode")]
             Self::Avif { .. } => 65535,   // AV1 の上限
             _ => u32::MAX,
@@ -237,14 +236,19 @@ impl Format {
     }
 }
 
+/// 圧縮にかける手間（1～9）を、libwebp の値（0～6）に直す。既定値の 6 が、libwebp の既定値（4）になるようにする
+pub(crate) fn webp_method(effort: i32) -> i32 {
+    [0, 1, 2, 3, 3, 4, 5, 6, 6][effort as usize - 1]
+}
+
 /// 値を調べ終えた、圧縮する画素
 pub(crate) struct Source<'a> {
     /// 最後の行は、`stride` に満たない場合がある
-    data: &'a [u8],
-    width: u32,
-    height: u32,
-    stride: usize,
-    bgra: bool,
+    pub data: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub stride: usize,
+    pub bgra: bool,
 }
 
 impl<'a> From<&'a RgbaImage> for Source<'a> {
@@ -257,7 +261,7 @@ impl<'a> From<&'a RgbaImage> for Source<'a> {
 impl<'a> Source<'a> {
     /// # Safety
     /// `pixels.data` は `pixels.size` バイト読み取り可能であること
-    unsafe fn new(pixels: &RSIPixels) -> Result<Self> {
+    pub(crate) unsafe fn new(pixels: &RSIPixels) -> Result<Self> {
         let RSIPixels { data, size, width, height, stride, format } = *pixels;
         if data.is_null() || width == 0 || height == 0 || !(0..=1).contains(&format) {
             return Err(RSIResult::InvalidInput);
@@ -310,7 +314,7 @@ impl<'a> Source<'a> {
     }
 
     /// RGBA の、余白のない画素を作る
-    fn to_rgba(&self) -> Result<Cow<'a, [u8]>> {
+    pub(crate) fn to_rgba(&self) -> Result<Cow<'a, [u8]>> {
         if !self.bgra && self.stride == self.width as usize * 4 {
             Ok(self.data.into())
         } else {

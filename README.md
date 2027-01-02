@@ -308,6 +308,90 @@ if (rsimage_convert_memory(data, size, 1920, 1080, RSI_LANCZOS3, &options, NULL,
 - 複数のページやフレームがある画像は、最初のものだけを変換します。1 色 16 ビットの画像は、8 ビットになります
 - PDF には対応していません。[文書の API](#pdf-と複数ページの-tiff) で展開してから、`rsimage_encode_memory` で圧縮してください
 
+### アニメーションの作成
+
+画素を 1 枚ずつ渡して、アニメーション WebP を作ります。
+
+```c
+/* アニメーション WebP の書き出しの途中の状態 */
+typedef struct RSIAnimation RSIAnimation;
+
+/* アニメーションの設定。struct_size、width、height 以外は、0 の場合に既定値を使う */
+typedef struct {
+    uint32_t struct_size;  /* sizeof(RSIAnimationOptions) */
+    uint32_t width;        /* 出力の大きさ。縦横それぞれ 1～16383 */
+    uint32_t height;
+    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮 */
+    uint32_t loop_count;   /* 繰り返す回数。65535 まで。0 の場合は無限 */
+    int32_t filter;        /* RSIResizeFilter。出力と大きさが違うフレームに使う */
+} RSIAnimationOptions;
+
+RSIResult __stdcall rsimage_animation_create(
+    const RSIAnimationOptions *options, RSIAnimation **animation);
+
+/* フレームを 1 枚加える。timestamp_ms は表示を始める時刻で、前のフレームより後であること */
+RSIResult __stdcall rsimage_animation_add(
+    RSIAnimation *animation, const RSIPixels *pixels, int32_t timestamp_ms);
+
+/* 書き出しを終えて、ファイルの内容を作る。end_timestamp_ms は、最後のフレームの表示を終える時刻 */
+RSIResult __stdcall rsimage_animation_finish(
+    RSIAnimation *animation, int32_t end_timestamp_ms,
+    RSIAllocateFn allocator, RSIEncodedData *output);
+
+void __stdcall rsimage_animation_close(RSIAnimation *animation);
+```
+
+3 枚の画素（`pixels`、100 ミリ秒ずつ）から作る例です。
+
+```c
+RSIAnimationOptions options = { sizeof(options), 640, 360 };
+options.filter = RSI_TRIANGLE;
+
+RSIAnimation *animation;
+if (rsimage_animation_create(&options, &animation) == RSI_OK) {
+    RSIResult result = RSI_OK;
+    for (int i = 0; i < 3 && result == RSI_OK; i++)
+        result = rsimage_animation_add(animation, &pixels[i], i * 100);
+
+    RSIEncodedData file;
+    if (result == RSI_OK && rsimage_animation_finish(animation, 300, NULL, &file) == RSI_OK) {
+        /* file.data を file.size バイト保存する */
+        rsimage_free(file.data);
+    }
+    rsimage_animation_close(animation);
+}
+```
+
+- 途中でやめる場合や失敗した場合も、`rsimage_animation_close` で閉じてください
+- `RSI_INVALID_INPUT` の場合は、そのまま続けられます。ほかの理由で失敗した後と、`rsimage_animation_finish` が成功した後は、閉じることだけができます
+- フレームは、出力と大きさが違う場合に、`width` × `height` に合わせます。**縦横比は保たず、拡大もします**
+- `filter` の既定値は `RSI_NEAREST`（速いが粗い）です。大きさを変える場合は、ほかのものを指定してください
+- `pixels` は、呼び出している間だけ参照します。圧縮した結果は、閉じるまでメモリに残ります
+- 変化のないフレームは、前のフレームとまとめることがあります。全体の時間は変わりません
+- `lossless` が `1` の場合、`quality` は使いません。静止画の WebP と違い、`effort` は使います
+- `effort` を `8` 以上にすると、動きの多い動画では約 20 倍の時間がかかりました。サイズは 1 割も減らないため、`7` までがおすすめです
+- 1 つの `RSIAnimation` を、複数のスレッドから同時に使わないでください。別々のものは、同時に使えます
+- ICC プロファイルは付けないため、画素は sRGB とみなされます
+
+### 版の確認
+
+```c
+/* DLL の版。0x00MMmmpp（0.2.0 の場合は 0x000200）。0.1.0 には、この関数がない */
+uint32_t __stdcall rsimage_version(void);
+```
+
+使いたい機能より古い DLL が置かれていないかを確かめるために使います。数値の大小で、新しいかどうかを比べられます。
+
+```c
+if (rsimage_version() < 0x000200) {
+    /* アニメーションを作れない */
+}
+```
+
+0.1.0 の DLL を読み込む可能性がある場合は、先に、この関数があるかどうかを `GetProcAddress` などで調べてください。
+
 ### メモリ
 
 ```c

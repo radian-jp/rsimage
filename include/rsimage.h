@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/* 結果。-8 と -9 は、圧縮と変換の関数だけが返す */
+/* 結果。-8 と -9 は、圧縮と変換、アニメーションの関数だけが返す */
 typedef enum {
     RSI_OK = 0,
     RSI_INVALID_INPUT = -1,         /* 引数の誤り */
@@ -22,6 +22,9 @@ typedef enum {
     RSI_ENCODE_FAILURE = -8,        /* 画素を圧縮できない */
     RSI_UNSUPPORTED_OUTPUT = -9     /* 圧縮後の形式や設定に対応していない */
 } RSIResult;
+
+/* DLL の版。0x00MMmmpp（0.2.0 の場合は 0x000200）。0.1.0 には、この関数がない */
+uint32_t __stdcall rsimage_version(void);
 
 typedef enum { RSI_RGBA = 0, RSI_BGRA = 1 } RSIPixelFormat;
 
@@ -156,6 +159,35 @@ RSIResult __stdcall rsimage_convert_memory(
     const uint8_t *data, size_t size,
     uint32_t max_width, uint32_t max_height, int32_t filter,  /* RSIResizeFilter */
     const RSIEncodeOptions *options, RSIAllocateFn allocator, RSIEncodedData *output);
+
+/* アニメーション WebP の書き出しの途中の状態 */
+typedef struct RSIAnimation RSIAnimation;
+
+/* アニメーションの設定。struct_size、width、height 以外は、0 の場合に既定値を使う */
+typedef struct {
+    uint32_t struct_size;  /* sizeof(RSIAnimationOptions) */
+    uint32_t width;        /* 出力の大きさ。縦横それぞれ 1～16383 */
+    uint32_t height;
+    int32_t quality;       /* 品質。1～100。既定値は 85 */
+    int32_t effort;        /* 圧縮にかける手間。1（速い）～ 9（小さい）。既定値は 6 */
+    int32_t lossless;      /* 1 の場合は可逆圧縮 */
+    uint32_t loop_count;   /* 繰り返す回数。65535 まで。0 の場合は無限 */
+    int32_t filter;        /* RSIResizeFilter。出力と大きさが違うフレームに使う */
+} RSIAnimationOptions;
+
+RSIResult __stdcall rsimage_animation_create(
+    const RSIAnimationOptions *options, RSIAnimation **animation);
+
+/* フレームを 1 枚加える。timestamp_ms は表示を始める時刻で、前のフレームより後であること */
+RSIResult __stdcall rsimage_animation_add(
+    RSIAnimation *animation, const RSIPixels *pixels, int32_t timestamp_ms);
+
+/* 書き出しを終えて、ファイルの内容を作る。end_timestamp_ms は、最後のフレームの表示を終える時刻 */
+RSIResult __stdcall rsimage_animation_finish(
+    RSIAnimation *animation, int32_t end_timestamp_ms,
+    RSIAllocateFn allocator, RSIEncodedData *output);
+
+void __stdcall rsimage_animation_close(RSIAnimation *animation);
 
 uint8_t *__stdcall rsimage_alloc(size_t size);
 void __stdcall rsimage_free(uint8_t *image_data);
