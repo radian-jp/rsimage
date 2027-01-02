@@ -137,6 +137,7 @@ pub(crate) fn find_pages(data: &[u8]) -> Result<Vec<TiffPage>> {
 }
 
 /// ヘッダーだけを差し替えて、ファイルの内容を読み取る
+#[derive(Clone)]
 pub(crate) struct TiffPageReader<'a> {
     data: &'a [u8],
     header: Header,

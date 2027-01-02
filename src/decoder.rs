@@ -2,12 +2,13 @@
 
 #[cfg(feature = "avif-decode")]
 use crate::avif::AvifFile;
+use crate::color::{swap_red_and_blue, to_srgb};
 use crate::rsimage_common::*;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage};
 use std::ffi::c_void;
-use std::io::{BufRead, Cursor, Seek};
+use std::io::{BufRead, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "turbojpeg")]
@@ -167,14 +168,24 @@ pub(crate) fn guess_format(data: &[u8]) -> Result<ImageFormat> {
     }
 }
 
-/// 形式を自動判別して展開する。戻り値の画素の並びは `format` で指定した順になる
+/// 形式を自動判別して展開し、色を sRGB に直す。戻り値の画素の並びは `format` で指定した順になる
 pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+    let mut image = decode_raw(data, resize, format)?;
+    // 画素を減らしてから変換するため、縮小した後に直す
+    if let Some(icc) = icc_profile(data) {
+        to_srgb(&mut image, &icc, format);
+    }
+    Ok(image)
+}
+
+/// ICC プロファイルによる変換をせずに展開する。ほかは `decode` と同じ
+pub(crate) fn decode_raw(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
     let image_format = guess_format(data)?;
 
     // CMYK など turbojpeg で展開できない JPEG は、image クレートで展開する
     if cfg!(feature = "turbojpeg")
         && image_format == ImageFormat::Jpeg
-        && let Ok(image) = decode_jpeg(data, resize, format)
+        && let Ok(image) = decode_jpeg_raw(data, resize, format)
     {
         return Ok(image);
     }
@@ -193,8 +204,22 @@ pub(crate) fn decode(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat
     decode_reader(Cursor::new(data), image_format, data, resize, format)
 }
 
+/// TIFF の、`reader` の最初のページを展開し、色を sRGB に直す。`data` はファイル全体
+pub(crate) fn decode_tiff_page(
+    reader: impl BufRead + Seek + Clone,
+    data: &[u8],
+    resize: Option<Resize>,
+    format: RSIPixelFormat,
+) -> Result<RgbaImage> {
+    let mut image = decode_reader(reader.clone(), ImageFormat::Tiff, data, resize, format)?;
+    if let Some(icc) = tiff_icc_profile(reader).filter(|x| is_rgb_profile(x)) {
+        to_srgb(&mut image, &icc, format);
+    }
+    Ok(image)
+}
+
 /// image クレートで展開する。`data` は、向きの情報を調べるためのファイル全体
-pub(crate) fn decode_reader(
+fn decode_reader(
     reader: impl BufRead + Seek,
     image_format: ImageFormat,
     data: &[u8],
@@ -242,17 +267,21 @@ pub(crate) fn icc_profile(data: &[u8]) -> Option<Vec<u8>> {
         // image クレートは、デコーダーを作る時点で画素まで展開するため使わない
         #[cfg(feature = "avif-decode")]
         ImageFormat::Avif => AvifFile::parse(data)?.icc_profile()?.to_vec(),
-        // image クレートは、画素のバイト数をタグの大きさの上限にするため、小さい画像では読めない
-        ImageFormat::Tiff => {
-            let mut decoder = tiff::decoder::Decoder::new(Cursor::new(data)).ok()?;
-            decoder.get_tag_u8_vec(tiff::tags::Tag::IccProfile).ok()?
-        }
+        ImageFormat::Tiff => tiff_icc_profile(Cursor::new(data))?,
         image_format => limited_decoder(Cursor::new(data), image_format).ok()?.icc_profile().ok()??,
     };
+    is_rgb_profile(&profile).then_some(profile)
+}
 
-    // 展開すると RGB になるので、CMYK やグレースケール用のものは使えない
-    let is_rgb = profile.len() > 128 && &profile[16..20] == b"RGB " && &profile[36..40] == b"acsp";
-    is_rgb.then_some(profile)
+/// image クレートは、画素のバイト数をタグの大きさの上限にするため、小さい画像では読めない
+fn tiff_icc_profile(reader: impl Read + Seek) -> Option<Vec<u8>> {
+    let mut decoder = tiff::decoder::Decoder::new(reader).ok()?;
+    decoder.get_tag_u8_vec(tiff::tags::Tag::IccProfile).ok()
+}
+
+/// 展開すると RGB になるので、CMYK やグレースケール用のものは使えない
+fn is_rgb_profile(profile: &[u8]) -> bool {
+    profile.len() > 128 && &profile[16..20] == b"RGB " && &profile[36..40] == b"acsp"
 }
 
 /// 縮小と向きの処理をして、画素を `format` で指定した並びにする
@@ -265,9 +294,7 @@ fn finish(
     let size = (image.width(), image.height());
     let mut image = transform(image, size, resize, orientation);
     if format == RSIPixelFormat::BGRA {
-        for pixel in image.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
+        swap_red_and_blue(&mut image);
     }
     image
 }
@@ -289,15 +316,24 @@ fn check_size((width, height): (u32, u32), decoded_bytes: u64, resize: Option<Re
     Ok(())
 }
 
+/// JPEG を展開し、色を sRGB に直す
+pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+    let mut image = decode_jpeg_raw(data, resize, format)?;
+    if let Some(icc) = icc_profile(data) {
+        to_srgb(&mut image, &icc, format);
+    }
+    Ok(image)
+}
+
 /// JPEG を展開する。turbojpeg を使わない場合の処理
 #[cfg(not(feature = "turbojpeg"))]
-pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+fn decode_jpeg_raw(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
     decode_reader(Cursor::new(data), ImageFormat::Jpeg, data, resize, format)
 }
 
 /// JPEG を turbojpeg で展開する。縮小する場合は、必要な大きさまで縮小しながら展開する
 #[cfg(feature = "turbojpeg")]
-pub(crate) fn decode_jpeg(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
+fn decode_jpeg_raw(data: &[u8], resize: Option<Resize>, format: RSIPixelFormat) -> Result<RgbaImage> {
     let mut decompressor = Decompressor::new().map_err(|_| RSIResult::InternalError)?;
     let header = decompressor
         .read_header(data)

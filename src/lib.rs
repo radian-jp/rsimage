@@ -1,6 +1,7 @@
 mod rsimage_common;
 #[cfg(feature = "avif-decode")]
 mod avif;
+mod color;
 mod convert;
 mod decoder;
 mod jpg_decoder;

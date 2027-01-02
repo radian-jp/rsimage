@@ -1,7 +1,8 @@
 use super::*;
 use crate::encoder::Source;
 use crate::rsimage_free;
-use image::{ImageFormat, Rgba};
+use image::{ImageFormat, Rgba, RgbaImage};
+use moxcms::ColorProfile;
 use std::ptr::{null, null_mut};
 
 const JPEG: i32 = 1;
@@ -42,7 +43,7 @@ fn run(data: &[u8], size: (u32, u32), options: &RSIEncodeOptions) -> Result<Vec<
 }
 
 fn open(data: &[u8]) -> RgbaImage {
-    decode(data, None, RSIPixelFormat::RGBA).unwrap()
+    decode_raw(data, None, RSIPixelFormat::RGBA).unwrap()
 }
 
 fn assert_near(actual: Rgba<u8>, expected: [u8; 4]) {

@@ -1,11 +1,10 @@
 //! 画像ファイルを、別の形式の画像ファイルに変換する処理
 
-use crate::decoder::{Resize, decode, icc_profile};
+use crate::color::to_srgb;
+use crate::decoder::{Resize, decode_raw, icc_profile};
 use crate::encoder::{Format, RSIEncodeOptions, RSIEncodedData, encode, export};
 use crate::rsimage_common::*;
-use image::RgbaImage;
 use image::imageops::FilterType;
-use moxcms::{CmsError, ColorProfile, Layout, TransformOptions};
 
 /// 画像ファイルを展開し、必要なら縮小して、別の形式に圧縮する。向きの情報がある場合は、向きを直す。
 ///
@@ -54,32 +53,15 @@ pub extern "system" fn rsimage_convert_memory(
 }
 
 fn convert(data: &[u8], resize: Option<Resize>, format: Format) -> Result<Vec<u8>> {
-    let mut image = decode(data, resize, RSIPixelFormat::RGBA)?;
+    // プロファイルを引き継ぐ場合は、画素をそのまま使う
+    let mut image = decode_raw(data, resize, RSIPixelFormat::RGBA)?;
     let icc = icc_profile(data);
     if let Some(icc) = &icc
         && !format.supports_icc()
     {
-        // 壊れているプロファイルは、無視する
-        let _ = to_srgb(&mut image, icc);
+        to_srgb(&mut image, icc, RSIPixelFormat::RGBA);
     }
     encode(&(&image).into(), format, icc.as_deref())
-}
-
-/// 画素の色を、ICC プロファイルが表す色から sRGB に変換する
-fn to_srgb(image: &mut RgbaImage, icc: &[u8]) -> std::result::Result<(), CmsError> {
-    let transform = ColorProfile::new_from_slice(icc)?.create_transform_8bit(
-        Layout::Rgba,
-        &ColorProfile::new_srgb(),
-        Layout::Rgba,
-        TransformOptions::default(),
-    )?;
-    let size = image.width() as usize * 4;
-    let mut source = vec![0; size];
-    for row in image.chunks_exact_mut(size) {
-        source.copy_from_slice(row);
-        transform.transform(&source, row)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

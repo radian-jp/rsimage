@@ -132,7 +132,7 @@ impl RSIDocument {
         match &self.pages {
             Pages::Image(_) => decoder::decode(data, resize, format),
             Pages::Tiff(pages) => {
-                decoder::decode_reader(pages[index].reader(data), ImageFormat::Tiff, data, resize, format)
+                decoder::decode_tiff_page(pages[index].reader(data), data, resize, format)
             }
             Pages::Pdf(pdf) => {
                 let size = resize.ok_or(RSIResult::InvalidInput)?;
